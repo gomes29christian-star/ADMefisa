@@ -122,12 +122,49 @@ export const carregarUsuariosIniciais = (): Usuario[] => {
 
 export const salvarUsuariosStorage = (usuarios: Usuario[]) => {
   try {
-    setStorageItem(STORAGE_KEY_USUARIOS, JSON.stringify(usuarios));
-    usuarios.forEach((u) => {
+    const rawAnt = getStorageItem(STORAGE_KEY_USUARIOS);
+    const nextJson = JSON.stringify(usuarios);
+    if (rawAnt === nextJson) return;
+
+    let anteriores: Usuario[] = [];
+    if (rawAnt) {
       try {
-        CloudSyncService.salvarUsuarioNuvem(u);
-      } catch (err) {}
+        const parsed = JSON.parse(rawAnt);
+        if (Array.isArray(parsed)) anteriores = parsed;
+      } catch {}
+    }
+
+    setStorageItem(STORAGE_KEY_USUARIOS, nextJson);
+
+    const mapaAnt = new Map<string, string>();
+    anteriores.forEach((u) => {
+      if (u?.id) mapaAnt.set(u.id, JSON.stringify(u));
     });
+    const idsAtuais = new Set<string>();
+
+    usuarios.forEach((u) => {
+      if (!u?.id) return;
+      idsAtuais.add(u.id);
+      if (mapaAnt.get(u.id) !== JSON.stringify(u)) {
+        try {
+          CloudSyncService.salvarUsuarioNuvem(u).catch(() => {});
+        } catch {}
+      }
+    });
+
+    anteriores.forEach((u) => {
+      if (u?.id && !idsAtuais.has(u.id)) {
+        try {
+          CloudSyncService.removerUsuarioNuvem(u.id).catch(() => {});
+        } catch {}
+      }
+    });
+
+    if (typeof window !== 'undefined') {
+      setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('usuarios_updated'));
+      }, 0);
+    }
   } catch (e) {
     console.error('Erro ao salvar usuários:', e);
   }
@@ -210,6 +247,7 @@ export const salvarUsuarioDeletado = (usr: Usuario, deletedBy: string = 'Adminis
   const atualizado = [novoDeletado, ...deletadosAtuais.filter((d) => d.id !== usr.id)];
   try {
     setStorageItem(STORAGE_KEY_DELETED_USERS, JSON.stringify(atualizado));
+    CloudSyncService.salvarConfiguracaoNuvem('usuarios_deletados', 'USUARIOS_DELETADOS', atualizado).catch(() => {});
   } catch (e) {
     console.error('Erro ao salvar usuário deletado:', e);
   }

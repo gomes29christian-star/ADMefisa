@@ -36,6 +36,18 @@ export const RegistrosDeletadosView: React.FC<RegistrosDeletadosViewProps> = ({
     DeletedRecordsService.obterRegistrosDeletados()
   );
 
+  React.useEffect(() => {
+    const recarregarLixeira = () => {
+      setRegistros(DeletedRecordsService.obterRegistrosDeletados());
+    };
+    window.addEventListener('configuracoes_updated', recarregarLixeira);
+    window.addEventListener('cloud_sync_updated', recarregarLixeira);
+    return () => {
+      window.removeEventListener('configuracoes_updated', recarregarLixeira);
+      window.removeEventListener('cloud_sync_updated', recarregarLixeira);
+    };
+  }, []);
+
   const padraoLixeiraFiltros = {
     filtroTipo: 'todos',
     filtroPeriodo: 'todos',

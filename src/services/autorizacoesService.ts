@@ -368,8 +368,41 @@ export const carregarGuiasIniciais = (padraoIniciais: GuiaDigitacao[]): GuiaDigi
 export const salvarGuiasStorage = (guias: GuiaDigitacao[]) => {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      localStorage.setItem(STORAGE_KEY_GUIAS_FATURAMENTO, JSON.stringify(guias));
+      let anteriores: GuiaDigitacao[] = [];
+      try {
+        const rawAnt = localStorage.getItem(STORAGE_KEY_GUIAS_FATURAMENTO);
+        if (rawAnt) {
+          const parsedAnt = JSON.parse(rawAnt);
+          if (Array.isArray(parsedAnt)) anteriores = parsedAnt;
+        }
+      } catch {}
+
+      const nextJson = JSON.stringify(guias);
+      localStorage.setItem(STORAGE_KEY_GUIAS_FATURAMENTO, nextJson);
+
+      const mapaAnt = new Map<string, string>();
+      anteriores.forEach((g) => {
+        if (g?.id) mapaAnt.set(g.id, JSON.stringify(g));
+      });
+      const idsAtuais = new Set<string>();
+
+      guias.forEach((g) => {
+        if (!g?.id) return;
+        idsAtuais.add(g.id);
+        const prevStr = mapaAnt.get(g.id);
+        if (prevStr !== JSON.stringify(g)) {
+          CloudSyncService.salvarGuiaNuvem(g).catch(() => {});
+        }
+      });
+
+      anteriores.forEach((g) => {
+        if (g?.id && !idsAtuais.has(g.id)) {
+          CloudSyncService.removerGuiaNuvem(g.id).catch(() => {});
+        }
+      });
+
       setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('guias_updated'));
         window.dispatchEvent(new Event('storage'));
       }, 0);
     }
@@ -381,15 +414,46 @@ export const salvarGuiasStorage = (guias: GuiaDigitacao[]) => {
 export const salvarAutorizacoesStorage = (autorizacoes: AutorizacaoV2[], autorizacaoModificada?: AutorizacaoV2) => {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      localStorage.setItem(STORAGE_KEY_AUTORIZACOES, JSON.stringify(autorizacoes));
-      setTimeout(() => {
-        window.dispatchEvent(new Event('storage'));
-      }, 0);
+      let anteriores: AutorizacaoV2[] = [];
+      try {
+        const rawAnt = localStorage.getItem(STORAGE_KEY_AUTORIZACOES);
+        if (rawAnt) {
+          const parsedAnt = JSON.parse(rawAnt);
+          if (Array.isArray(parsedAnt)) anteriores = parsedAnt;
+        }
+      } catch {}
 
-      // Sincroniza apenas a autorização modificada pontualmente se fornecida
+      localStorage.setItem(STORAGE_KEY_AUTORIZACOES, JSON.stringify(autorizacoes));
+
       if (autorizacaoModificada) {
         CloudSyncService.salvarAutorizacaoNuvem(autorizacaoModificada).catch(() => {});
+      } else {
+        const mapaAnt = new Map<string, string>();
+        anteriores.forEach((a) => {
+          if (a?.id) mapaAnt.set(a.id, JSON.stringify(a));
+        });
+        const idsAtuais = new Set<string>();
+
+        autorizacoes.forEach((a) => {
+          if (!a?.id) return;
+          idsAtuais.add(a.id);
+          const prevStr = mapaAnt.get(a.id);
+          if (prevStr !== JSON.stringify(a)) {
+            CloudSyncService.salvarAutorizacaoNuvem(a).catch(() => {});
+          }
+        });
+
+        anteriores.forEach((a) => {
+          if (a?.id && !idsAtuais.has(a.id)) {
+            CloudSyncService.removerAutorizacaoNuvem(a.id).catch(() => {});
+          }
+        });
       }
+
+      setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('autorizacoes_updated'));
+        window.dispatchEvent(new Event('storage'));
+      }, 0);
     }
   } catch (e) {
     console.error('Erro ao salvar autorizações no localStorage', e);

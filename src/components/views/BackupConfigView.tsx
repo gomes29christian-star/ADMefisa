@@ -9,8 +9,10 @@ import {
   AlertCircle,
   ExternalLink,
   Sparkles,
+  RefreshCw,
 } from 'lucide-react';
 import { BackupSyncService } from '../../services/backupSyncService';
+import { CloudSyncService } from '../../services/cloudSyncService';
 
 export const BackupConfigView: React.FC = () => {
   const [resumo, setResumo] = useState(() => BackupSyncService.obterResumoLocal());
@@ -18,7 +20,14 @@ export const BackupConfigView: React.FC = () => {
   const [importTexto, setImportTexto] = useState('');
   const [feedback, setFeedback] = useState<{ tipo: 'sucesso' | 'erro'; texto: string } | null>(null);
   const [modoManual, setModoManual] = useState(false);
+  const [sincronizandoNuvem, setSincronizandoNuvem] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  React.useEffect(() => {
+    const atualizarResumo = () => setResumo(BackupSyncService.obterResumoLocal());
+    window.addEventListener('cloud_sync_updated', atualizarResumo);
+    return () => window.removeEventListener('cloud_sync_updated', atualizarResumo);
+  }, []);
 
   const isGitHubPages = typeof window !== 'undefined' && window.location.hostname.includes('github.io');
   const isStudio = typeof window !== 'undefined' && window.location.hostname.includes('run.app');
@@ -46,16 +55,39 @@ export const BackupConfigView: React.FC = () => {
     }
   };
 
+  const handleSincronizarNuvem = async () => {
+    setSincronizandoNuvem(true);
+    setFeedback(null);
+    try {
+      await CloudSyncService.forcarPullDaNuvem();
+      await CloudSyncService.sincronizarTudoLocalParaNuvem();
+      const novoResumo = BackupSyncService.obterResumoLocal();
+      setResumo(novoResumo);
+      setFeedback({
+        tipo: 'sucesso',
+        texto: `Dados sincronizados com a nuvem: ${novoResumo.pacientes} pacientes, ${novoResumo.autorizacoes} autorizações, ${novoResumo.guias} guias e ${novoResumo.usuarios} usuários carregados.`,
+      });
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setFeedback({ tipo: 'erro', texto: `Falha ao sincronizar com a nuvem: ${msg}` });
+    } finally {
+      setSincronizandoNuvem(false);
+    }
+  };
+
   const handleArquivoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     const reader = new FileReader();
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       const content = event.target?.result as string;
       const res = BackupSyncService.restaurarBackup(content);
       if (res.sucesso) {
         setFeedback({ tipo: 'sucesso', texto: res.mensagem });
+        try {
+          await CloudSyncService.sincronizarTudoLocalParaNuvem();
+        } catch {}
         setTimeout(() => {
           window.location.reload();
         }, 1200);
@@ -66,7 +98,7 @@ export const BackupConfigView: React.FC = () => {
     reader.readAsText(file);
   };
 
-  const handleRestaurarTexto = () => {
+  const handleRestaurarTexto = async () => {
     if (!importTexto.trim()) {
       setFeedback({ tipo: 'erro', texto: 'Cole o código JSON do backup antes de confirmar.' });
       return;
@@ -75,6 +107,9 @@ export const BackupConfigView: React.FC = () => {
     const res = BackupSyncService.restaurarBackup(importTexto.trim());
     if (res.sucesso) {
       setFeedback({ tipo: 'sucesso', texto: res.mensagem });
+      try {
+        await CloudSyncService.sincronizarTudoLocalParaNuvem();
+      } catch {}
       setTimeout(() => {
         window.location.reload();
       }, 1200);
@@ -124,10 +159,21 @@ export const BackupConfigView: React.FC = () => {
 
       {/* Resumo de Dados Presentes */}
       <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
-        <h3 className="font-bold text-slate-900 dark:text-white text-sm flex items-center gap-2">
-          <Sparkles className="w-4 h-4 text-amber-500" />
-          <span>Dados Salvos Atualmente Neste Navegador:</span>
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-bold text-slate-900 dark:text-white text-sm flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-amber-500" />
+            <span>Dados Salvos Atualmente Neste Navegador:</span>
+          </h3>
+          <button
+            type="button"
+            disabled={sincronizandoNuvem}
+            onClick={handleSincronizarNuvem}
+            className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${sincronizandoNuvem ? 'animate-spin' : ''}`} />
+            <span>{sincronizandoNuvem ? 'Sincronizando...' : 'Sincronizar Agora com a Nuvem'}</span>
+          </button>
+        </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
           <div className="p-3 rounded-xl bg-blue-50/60 dark:bg-blue-950/40 border border-blue-100 dark:border-blue-900 text-center">

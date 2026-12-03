@@ -1,5 +1,5 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getFirestore, doc, getDoc } from 'firebase/firestore';
+import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfigRaw from '../../firebase-applet-config.json';
 
 export const firebaseConfig = {
@@ -12,6 +12,71 @@ export const firebaseConfig = {
   measurementId: firebaseConfigRaw.measurementId,
 };
 
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function buildFirestoreErrorInfo(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): FirestoreErrorInfo {
+  return {
+    error: error instanceof Error ? error.message : String(error),
+    operationType,
+    path,
+    authInfo: {
+      userId: null,
+      email: null,
+      emailVerified: null,
+      isAnonymous: null,
+      tenantId: null,
+      providerInfo: [],
+    },
+  };
+}
+
+export function logFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): FirestoreErrorInfo {
+  const errInfo = buildFirestoreErrorInfo(error, operationType, path);
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  return errInfo;
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo = logFirestoreError(error, operationType, path);
+  throw new Error(JSON.stringify(errInfo));
+}
+
 // Inicializa o app Firebase (singleton)
 export const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 
@@ -20,7 +85,7 @@ export const db = firebaseConfigRaw.firestoreDatabaseId
   ? getFirestore(app, firebaseConfigRaw.firestoreDatabaseId)
   : getFirestore(app);
 
-// Validação de conexão inicial (conforme especificação da integração)
+// Validação de conexão inicial com servidor (conforme especificação da integração)
 export async function testConnection(): Promise<boolean> {
   try {
     const hojeIso = new Date().toISOString().split('T')[0];
@@ -29,8 +94,8 @@ export async function testConnection(): Promise<boolean> {
     }
     const docRef = doc(db, 'test', 'connection');
     await Promise.race([
-      getDoc(docRef),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3000)),
+      getDocFromServer(docRef),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 4000)),
     ]);
     return true;
   } catch (error: any) {
@@ -43,16 +108,24 @@ export async function testConnection(): Promise<boolean> {
       } catch {}
       return false;
     }
-    if (code.includes('unavailable') || msg.includes('unavailable') || msg.includes('timeout') || msg.includes('offline')) {
+    if (
+      code.includes('unavailable') ||
+      msg.includes('unavailable') ||
+      msg.includes('timeout') ||
+      msg.includes('offline') ||
+      msg.includes('the client is offline')
+    ) {
       console.warn('Firebase client is offline or backend connection is unavailable. Operating in local mode.');
       return false;
     }
-    // Conexão iniciada mesmo que doc não exista
-    return true;
+    logFirestoreError(error, OperationType.GET, 'test/connection');
+    return false;
   }
 }
 
-// Testa na inicialização
-testConnection().catch((err) => {
-  console.debug('Verificação inicial Firebase:', err);
-});
+// Testa na inicialização apenas no navegador
+if (typeof window !== 'undefined') {
+  testConnection().catch((err) => {
+    console.debug('Verificação inicial Firebase:', err);
+  });
+}

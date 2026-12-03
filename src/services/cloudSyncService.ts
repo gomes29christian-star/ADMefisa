@@ -1,7 +1,7 @@
 /**
  * Serviço de Sincronização em Tempo Real via Firebase Cloud Firestore — Clínica Mefisa
- * Sincroniza Pacientes, Prestadores, Autorizações e Configurações entre múltiplos dispositivos.
- * Possui mecanismo de proteção contra estouro de cota diária (Resource Exhausted Circuit Breaker).
+ * Sincroniza Pacientes, Prestadores, Autorizações, Guias, Usuários e Configurações entre múltiplos dispositivos.
+ * Possui sanitização de payload (remove undefined), proteção contra estouro de cota diária e emissão de eventos reativos.
  */
 
 import {
@@ -11,15 +11,80 @@ import {
   deleteDoc,
   onSnapshot,
   getDocs,
+  QuerySnapshot,
+  DocumentData,
 } from 'firebase/firestore';
-import { db } from './firebase';
-import { Paciente, Prestador } from '../types/clinic';
+import { db, OperationType, logFirestoreError } from './firebase';
+import { Paciente, Prestador, GuiaDigitacao } from '../types/clinic';
 import { AutorizacaoV2 } from '../types/autorizacao';
 import { DeletedRecordsService } from './deletedRecordsService';
+import {
+  reconstruirPrestadoresDePacientes,
+  SEED_DEFAULT_PRESTADOR_IDS,
+} from './prestadoresRecoveryService';
 
 type SyncListener = () => void;
 
 const QUOTA_EXHAUSTED_STORAGE_KEY = 'mefisa_firestore_quota_exhausted_date';
+
+const CONFIG_STORAGE_MAP: Record<string, { storageKey: string; tipo: string }> = {
+  procedimentos_tuss: { storageKey: 'mefisa_procedimentos_tuss_v1', tipo: 'PROCEDIMENTOS_TUSS' },
+  feriados_config: { storageKey: 'mefisa_feriados_config_v1', tipo: 'FERIADOS_CONFIG' },
+  deleted_records: { storageKey: 'clinica_mefisa_deleted_records_v1', tipo: 'DELETED_RECORDS' },
+  preferencias_notificacao: { storageKey: 'mefisa_preferencias_notificacao_v1', tipo: 'PREFERENCIAS_NOTIFICACAO' },
+  notificacoes_anomalia: { storageKey: 'mefisa_notificacoes_anomalia_v1', tipo: 'NOTIFICACOES_ANOMALIA' },
+  duplicidades_confirmadas: { storageKey: 'mefisa_duplicidades_confirmadas_v1', tipo: 'DUPLICIDADES_CONFIRMADAS' },
+  auditoria_geral: { storageKey: 'mefisa_auditoria_geral_v2', tipo: 'AUDITORIA_GERAL' },
+  auditoria_pacientes: { storageKey: 'mefisa_auditoria_pacientes_v1', tipo: 'AUDITORIA_PACIENTES' },
+  usuarios_deletados: { storageKey: 'clinica_mefisa_usuarios_deletados_v1', tipo: 'USUARIOS_DELETADOS' },
+};
+
+/**
+ * Garante ID seguro para documento Firestore (^[a-zA-Z0-9_-]{1,128}$)
+ */
+export function sanitizarDocId(rawId: string): string {
+  const cleaned = String(rawId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 128);
+  return cleaned || `doc_${Date.now()}`;
+}
+
+/**
+ * Remove recursivamente propriedades undefined/function/NaN e trunca DataURLs gigantes (>200KB)
+ * para garantir que setDoc nunca falhe por campo inválido ou limite de 1MB do Firestore.
+ */
+export function sanitizarParaFirestore<T>(valor: T): T {
+  if (valor === null || valor === undefined) {
+    return null as T;
+  }
+  if (typeof valor === 'number') {
+    return (Number.isFinite(valor) ? valor : 0) as T;
+  }
+  if (typeof valor === 'string') {
+    if (valor.startsWith('data:') && valor.length > 200000) {
+      return '' as T;
+    }
+    return valor;
+  }
+  if (typeof valor === 'boolean') {
+    return valor;
+  }
+  if (Array.isArray(valor)) {
+    return valor
+      .filter((item) => item !== undefined && typeof item !== 'function')
+      .map((item) => sanitizarParaFirestore(item)) as T;
+  }
+  if (typeof valor === 'object') {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(valor as Record<string, any>)) {
+      if (v === undefined || typeof v === 'function') continue;
+      out[k] = sanitizarParaFirestore(v);
+    }
+    return out as T;
+  }
+  return valor;
+}
 
 class CloudSyncManager {
   private isInitialized = false;
@@ -27,6 +92,10 @@ class CloudSyncManager {
   private unsubscribers: Array<() => void> = [];
   private quotaExceeded = false;
   private warnedQuotaThisSession = false;
+  private pacientesSnapshotRecebido = false;
+  private prestadoresSnapshotRecebido = false;
+  private prestadoresRemotosTemReais = false;
+  private autoRecoveryEmAndamento = false;
 
   constructor() {
     this.checkInitialQuotaState();
@@ -61,7 +130,11 @@ class CloudSyncManager {
     return false;
   }
 
-  private handleFirestoreError(error: any): boolean {
+  private handleFirestoreError(
+    error: any,
+    operationType: OperationType = OperationType.WRITE,
+    path: string | null = null
+  ): boolean {
     const code = String(error?.code || '');
     const msg = String(error?.message || error || '');
     if (
@@ -91,6 +164,7 @@ class CloudSyncManager {
       }
       return true;
     }
+    logFirestoreError(error, operationType, path);
     return false;
   }
 
@@ -110,6 +184,21 @@ class CloudSyncManager {
     };
   }
 
+  private emitEvents(eventNames: string[]): void {
+    if (typeof window !== 'undefined') {
+      eventNames.forEach((name) => {
+        try {
+          window.dispatchEvent(new CustomEvent(name));
+        } catch {}
+      });
+      try {
+        window.dispatchEvent(new CustomEvent('cloud_sync_updated'));
+        window.dispatchEvent(new Event('storage'));
+      } catch {}
+    }
+    this.notify();
+  }
+
   private notify() {
     this.listeners.forEach((l) => {
       try {
@@ -120,11 +209,352 @@ class CloudSyncManager {
     });
   }
 
+  private aplicarSnapshotPacientes(snapshot: QuerySnapshot<DocumentData>): boolean {
+    const remotos: Paciente[] = [];
+    const removidosIds = new Set<string>();
+
+    snapshot.docChanges().forEach((change) => {
+      if (change.type === 'removed') {
+        const d = change.doc.data() as Paciente;
+        removidosIds.add(d?.id || change.doc.id);
+      }
+    });
+
+    snapshot.forEach((docSnap) => {
+      const data = docSnap.data() as Paciente;
+      if (data && data.id && data.nome) {
+        remotos.push(data);
+      }
+    });
+
+    if (remotos.length === 0 && removidosIds.size === 0) return false;
+
+    const localRaw = localStorage.getItem('mefisa_pacientes_v2');
+    const localList: Paciente[] = localRaw ? JSON.parse(localRaw) : [];
+
+    const deletedRegs = DeletedRecordsService.obterRegistrosDeletados();
+    const idsDeletados = new Set(
+      deletedRegs
+        .filter((r) => r.tipo === 'paciente' && r.dadosOriginais?.id)
+        .map((r) => r.dadosOriginais.id)
+    );
+
+    const map = new Map<string, Paciente>();
+    localList.forEach((p) => {
+      if (p && p.id && !idsDeletados.has(p.id) && !removidosIds.has(p.id)) {
+        map.set(p.id, p);
+      }
+    });
+    remotos.forEach((p) => {
+      if (p && p.id && !idsDeletados.has(p.id)) {
+        map.set(p.id, p);
+      }
+    });
+
+    this.pacientesSnapshotRecebido = true;
+    const merged = Array.from(map.values());
+    const nextJson = JSON.stringify(merged);
+    let mudou = false;
+    if (localRaw !== nextJson) {
+      localStorage.setItem('mefisa_pacientes_v2', nextJson);
+      this.emitEvents(['pacientes_updated', 'paciente_dados_globalmente_atualizados']);
+      mudou = true;
+    }
+    this.verificarAutoRestauracaoPrestadores().catch(() => {});
+    return mudou;
+  }
+
+  private aplicarSnapshotPrestadores(snapshot: QuerySnapshot<DocumentData>): boolean {
+    const remotos: Prestador[] = [];
+    const removidosIds = new Set<string>();
+
+    snapshot.docChanges().forEach((change) => {
+      if (change.type === 'removed') {
+        const d = change.doc.data() as Prestador;
+        removidosIds.add(d?.id || change.doc.id);
+      }
+    });
+
+    snapshot.forEach((docSnap) => {
+      const data = docSnap.data() as Prestador;
+      if (data && data.id && data.nome) {
+        remotos.push(data);
+      }
+    });
+
+    this.prestadoresSnapshotRecebido = true;
+    this.prestadoresRemotosTemReais = remotos.some(
+      (p) => p?.id && !SEED_DEFAULT_PRESTADOR_IDS.has(p.id)
+    );
+
+    if (remotos.length === 0 && removidosIds.size === 0) {
+      this.verificarAutoRestauracaoPrestadores().catch(() => {});
+      return false;
+    }
+
+    const localRaw = localStorage.getItem('clinica_mefisa_prestadores_v2');
+    const localList: Prestador[] = localRaw ? JSON.parse(localRaw) : [];
+
+    const map = new Map<string, Prestador>();
+    localList.forEach((p) => {
+      if (!p || !p.id || removidosIds.has(p.id)) return;
+      if (this.prestadoresRemotosTemReais && SEED_DEFAULT_PRESTADOR_IDS.has(p.id)) return;
+      map.set(p.id, p);
+    });
+    remotos.forEach((p) => {
+      if (p && p.id) map.set(p.id, p);
+    });
+
+    const merged = Array.from(map.values());
+    const nextJson = JSON.stringify(merged);
+    let mudou = false;
+    if (localRaw !== nextJson) {
+      localStorage.setItem('clinica_mefisa_prestadores_v2', nextJson);
+      this.emitEvents(['prestadores_updated']);
+      mudou = true;
+    }
+    if (!this.prestadoresRemotosTemReais) {
+      this.verificarAutoRestauracaoPrestadores().catch(() => {});
+    }
+    return mudou;
+  }
+
+  /**
+   * Quando a coleção remota de prestadores não possui registros reais (ex: limpa/vazia após troca de navegador),
+   * reconstrói automaticamente Doutores Mefisa e Prestadores a partir dos pacientes sincronizados
+   * e envia em lotes controlados para o Firestore.
+   */
+  public async verificarAutoRestauracaoPrestadores(): Promise<number> {
+    if (
+      typeof window === 'undefined' ||
+      this.autoRecoveryEmAndamento ||
+      !this.pacientesSnapshotRecebido ||
+      !this.prestadoresSnapshotRecebido ||
+      this.prestadoresRemotosTemReais
+    ) {
+      return 0;
+    }
+
+    let pacientes: Paciente[] = [];
+    let autorizacoes: AutorizacaoV2[] = [];
+    let existentes: Prestador[] = [];
+    const excluidosIds = new Set<string>();
+
+    try {
+      const rawPac = localStorage.getItem('mefisa_pacientes_v2');
+      if (rawPac) pacientes = JSON.parse(rawPac);
+    } catch {}
+    if (!Array.isArray(pacientes) || pacientes.length === 0) return 0;
+
+    try {
+      const rawAut = localStorage.getItem('clinica_mefisa_autorizacoes_v2');
+      if (rawAut) autorizacoes = JSON.parse(rawAut);
+    } catch {}
+    try {
+      const rawPrest = localStorage.getItem('clinica_mefisa_prestadores_v2');
+      if (rawPrest) existentes = JSON.parse(rawPrest);
+    } catch {}
+    try {
+      const rawDel = localStorage.getItem('clinica_mefisa_prestadores_deletados_v1');
+      if (rawDel) {
+        const arr = JSON.parse(rawDel);
+        if (Array.isArray(arr)) arr.forEach((id) => id && excluidosIds.add(id));
+      }
+    } catch {}
+
+    const resultado = reconstruirPrestadoresDePacientes(
+      pacientes,
+      Array.isArray(existentes) ? existentes : [],
+      excluidosIds,
+      Array.isArray(autorizacoes) ? autorizacoes : []
+    );
+
+    const reaisReconstruidos = resultado.prestadores.filter(
+      (p) => p?.id && !SEED_DEFAULT_PRESTADOR_IDS.has(p.id)
+    );
+    if (reaisReconstruidos.length === 0) return 0;
+
+    this.autoRecoveryEmAndamento = true;
+    try {
+      const jsonNext = JSON.stringify(resultado.prestadores);
+      localStorage.setItem('clinica_mefisa_prestadores_v2', jsonNext);
+      this.emitEvents(['prestadores_updated']);
+
+      if (!this.isQuotaExceeded()) {
+        const CHUNK_SIZE = 20;
+        for (let i = 0; i < resultado.prestadores.length; i += CHUNK_SIZE) {
+          if (this.isQuotaExceeded()) break;
+          const lote = resultado.prestadores.slice(i, i + CHUNK_SIZE);
+          await Promise.all(
+            lote.map((pr) =>
+              pr?.id && pr?.nome ? this.salvarPrestadorNuvem(pr).catch(() => {}) : Promise.resolve()
+            )
+          );
+        }
+        this.prestadoresRemotosTemReais = true;
+      }
+
+      return reaisReconstruidos.length;
+    } finally {
+      this.autoRecoveryEmAndamento = false;
+    }
+  }
+
+  private aplicarSnapshotAutorizacoes(snapshot: QuerySnapshot<DocumentData>): boolean {
+    const remotos: AutorizacaoV2[] = [];
+    const removidosIds = new Set<string>();
+
+    snapshot.docChanges().forEach((change) => {
+      if (change.type === 'removed') {
+        const d = change.doc.data() as AutorizacaoV2;
+        removidosIds.add(d?.id || change.doc.id);
+      }
+    });
+
+    snapshot.forEach((docSnap) => {
+      const data = docSnap.data() as AutorizacaoV2;
+      if (data && data.id) {
+        remotos.push(data);
+      }
+    });
+
+    if (remotos.length === 0 && removidosIds.size === 0) return false;
+
+    const localRaw = localStorage.getItem('clinica_mefisa_autorizacoes_v2');
+    const localList: AutorizacaoV2[] = localRaw ? JSON.parse(localRaw) : [];
+
+    const map = new Map<string, AutorizacaoV2>();
+    localList.forEach((a) => {
+      if (a && a.id && !removidosIds.has(a.id)) map.set(a.id, a);
+    });
+    remotos.forEach((a) => {
+      if (a && a.id) map.set(a.id, a);
+    });
+
+    const merged = Array.from(map.values());
+    const nextJson = JSON.stringify(merged);
+    if (localRaw !== nextJson) {
+      localStorage.setItem('clinica_mefisa_autorizacoes_v2', nextJson);
+      this.emitEvents(['autorizacoes_updated']);
+      return true;
+    }
+    return false;
+  }
+
+  private aplicarSnapshotGuias(snapshot: QuerySnapshot<DocumentData>): boolean {
+    const remotos: GuiaDigitacao[] = [];
+    const removidosIds = new Set<string>();
+
+    snapshot.docChanges().forEach((change) => {
+      if (change.type === 'removed') {
+        const d = change.doc.data() as GuiaDigitacao;
+        removidosIds.add(d?.id || change.doc.id);
+      }
+    });
+
+    snapshot.forEach((docSnap) => {
+      const data = docSnap.data() as GuiaDigitacao;
+      if (data && data.id) {
+        remotos.push(data);
+      }
+    });
+
+    if (remotos.length === 0 && removidosIds.size === 0) return false;
+
+    const localRaw = localStorage.getItem('clinica_mefisa_guias_faturamento_v2');
+    const localList: GuiaDigitacao[] = localRaw ? JSON.parse(localRaw) : [];
+
+    const map = new Map<string, GuiaDigitacao>();
+    localList.forEach((g) => {
+      if (g && g.id && !removidosIds.has(g.id)) map.set(g.id, g);
+    });
+    remotos.forEach((g) => {
+      if (g && g.id) map.set(g.id, g);
+    });
+
+    const merged = Array.from(map.values());
+    const nextJson = JSON.stringify(merged);
+    if (localRaw !== nextJson) {
+      localStorage.setItem('clinica_mefisa_guias_faturamento_v2', nextJson);
+      this.emitEvents(['guias_updated']);
+      return true;
+    }
+    return false;
+  }
+
+  private aplicarSnapshotUsuarios(snapshot: QuerySnapshot<DocumentData>): boolean {
+    const remotos: any[] = [];
+    const removidosIds = new Set<string>();
+
+    snapshot.docChanges().forEach((change) => {
+      if (change.type === 'removed') {
+        const d = change.doc.data();
+        removidosIds.add(d?.id || change.doc.id);
+      }
+    });
+
+    snapshot.forEach((docSnap) => {
+      const data = docSnap.data();
+      if (data && data.id) {
+        remotos.push(data);
+      }
+    });
+
+    if (remotos.length === 0 && removidosIds.size === 0) return false;
+
+    const localRaw = localStorage.getItem('clinica_mefisa_usuarios_custom_v1');
+    const localList: any[] = localRaw ? JSON.parse(localRaw) : [];
+
+    const map = new Map<string, any>();
+    localList.forEach((u) => {
+      if (u && u.id && !removidosIds.has(u.id)) map.set(u.id, u);
+    });
+    remotos.forEach((u) => {
+      if (u && u.id) map.set(u.id, u);
+    });
+
+    const merged = Array.from(map.values());
+    const nextJson = JSON.stringify(merged);
+    if (localRaw !== nextJson) {
+      localStorage.setItem('clinica_mefisa_usuarios_custom_v1', nextJson);
+      this.emitEvents(['usuarios_updated']);
+      return true;
+    }
+    return false;
+  }
+
+  private aplicarSnapshotConfiguracoes(snapshot: QuerySnapshot<DocumentData>): boolean {
+    if (snapshot.empty) return false;
+    let mudouAlguma = false;
+
+    snapshot.forEach((docSnap) => {
+      const data = docSnap.data();
+      const cfgId = data?.id || docSnap.id;
+      const meta = CONFIG_STORAGE_MAP[cfgId];
+      if (!meta || typeof data?.dadosJson !== 'string') return;
+
+      try {
+        // Valida JSON antes de gravar
+        JSON.parse(data.dadosJson);
+        const atual = localStorage.getItem(meta.storageKey);
+        if (atual !== data.dadosJson) {
+          localStorage.setItem(meta.storageKey, data.dadosJson);
+          mudouAlguma = true;
+        }
+      } catch {}
+    });
+
+    if (mudouAlguma) {
+      this.emitEvents(['configuracoes_updated']);
+    }
+    return mudouAlguma;
+  }
+
   /**
    * Inicia os ouvintes em tempo real com Firestore
    */
   public initRealtimeSync(): void {
-    if (this.isInitialized) return;
+    if (this.isInitialized || typeof window === 'undefined') return;
     this.isInitialized = true;
 
     if (this.isQuotaExceeded()) {
@@ -138,161 +568,81 @@ class CloudSyncManager {
     }
 
     try {
-      // 1. Sincronização de Pacientes
-      const pacientesCol = collection(db, 'pacientes');
+      // 1. Pacientes
       const unsubPacientes = onSnapshot(
-        pacientesCol,
+        collection(db, 'pacientes'),
         (snapshot) => {
-          if (!snapshot.empty) {
-            const remotos: Paciente[] = [];
-            snapshot.forEach((docSnap) => {
-              const data = docSnap.data() as Paciente;
-              if (data && data.id && data.nome) {
-                remotos.push(data);
-              }
-            });
-
-            if (remotos.length > 0) {
-              const localRaw = localStorage.getItem('mefisa_pacientes_v2');
-              const localList: Paciente[] = localRaw ? JSON.parse(localRaw) : [];
-
-              const deletedRegs = DeletedRecordsService.obterRegistrosDeletados();
-              const idsDeletados = new Set(
-                deletedRegs
-                  .filter((r) => r.tipo === 'paciente' && r.dadosOriginais?.id)
-                  .map((r) => r.dadosOriginais.id)
-              );
-
-              const map = new Map<string, Paciente>();
-              localList.forEach((p) => {
-                if (p && p.id && !idsDeletados.has(p.id)) map.set(p.id, p);
-              });
-              remotos.forEach((p) => {
-                if (p && p.id && !idsDeletados.has(p.id)) map.set(p.id, p);
-              });
-
-              const merged = Array.from(map.values());
-              localStorage.setItem('mefisa_pacientes_v2', JSON.stringify(merged));
-              this.notify();
-            }
-          }
+          this.aplicarSnapshotPacientes(snapshot);
         },
         (error) => {
-          if (this.handleFirestoreError(error)) return;
-          console.warn('Sync de Pacientes aguardando conectividade:', error.message);
+          this.handleFirestoreError(error, OperationType.LIST, 'pacientes');
         }
       );
       this.unsubscribers.push(unsubPacientes);
 
-      // 2. Sincronização de Prestadores (Médicos)
-      const prestadoresCol = collection(db, 'prestadores');
+      // 2. Prestadores (Doutores & Credenciados)
       const unsubPrestadores = onSnapshot(
-        prestadoresCol,
+        collection(db, 'prestadores'),
         (snapshot) => {
-          if (!snapshot.empty) {
-            const remotos: Prestador[] = [];
-            snapshot.forEach((docSnap) => {
-              const data = docSnap.data() as Prestador;
-              if (data && data.id) {
-                remotos.push(data);
-              }
-            });
-
-            if (remotos.length > 0) {
-              const localRaw = localStorage.getItem('clinica_mefisa_prestadores_v2');
-              const localList: Prestador[] = localRaw ? JSON.parse(localRaw) : [];
-
-              const map = new Map<string, Prestador>();
-              localList.forEach((p) => map.set(p.id, p));
-              remotos.forEach((p) => map.set(p.id, p));
-
-              const merged = Array.from(map.values());
-              localStorage.setItem('clinica_mefisa_prestadores_v2', JSON.stringify(merged));
-              this.notify();
-            }
-          }
+          this.aplicarSnapshotPrestadores(snapshot);
         },
         (error) => {
-          if (this.handleFirestoreError(error)) return;
-          console.warn('Sync de Prestadores aguardando conectividade:', error.message);
+          this.handleFirestoreError(error, OperationType.LIST, 'prestadores');
         }
       );
       this.unsubscribers.push(unsubPrestadores);
 
-      // 3. Sincronização de Autorizações
-      const autorizacoesCol = collection(db, 'autorizacoes');
+      // 3. Autorizações
       const unsubAutorizacoes = onSnapshot(
-        autorizacoesCol,
+        collection(db, 'autorizacoes'),
         (snapshot) => {
-          if (!snapshot.empty) {
-            const remotos: AutorizacaoV2[] = [];
-            snapshot.forEach((docSnap) => {
-              const data = docSnap.data() as AutorizacaoV2;
-              if (data && data.id) {
-                remotos.push(data);
-              }
-            });
-
-            if (remotos.length > 0) {
-              const localRaw = localStorage.getItem('clinica_mefisa_autorizacoes_v2');
-              const localList: AutorizacaoV2[] = localRaw ? JSON.parse(localRaw) : [];
-
-              const map = new Map<string, AutorizacaoV2>();
-              localList.forEach((a) => map.set(a.id, a));
-              remotos.forEach((a) => map.set(a.id, a));
-
-              const merged = Array.from(map.values());
-              localStorage.setItem('clinica_mefisa_autorizacoes_v2', JSON.stringify(merged));
-              this.notify();
-            }
-          }
+          this.aplicarSnapshotAutorizacoes(snapshot);
         },
         (error) => {
-          if (this.handleFirestoreError(error)) return;
-          console.warn('Sync de Autorizações aguardando conectividade:', error.message);
+          this.handleFirestoreError(error, OperationType.LIST, 'autorizacoes');
         }
       );
       this.unsubscribers.push(unsubAutorizacoes);
 
-      // 4. Sincronização de Usuários e Senhas do Sistema
-      const usuariosCol = collection(db, 'usuarios');
-      const unsubUsuarios = onSnapshot(
-        usuariosCol,
+      // 4. Guias de Faturamento
+      const unsubGuias = onSnapshot(
+        collection(db, 'guias'),
         (snapshot) => {
-          if (!snapshot.empty) {
-            const remotos: any[] = [];
-            snapshot.forEach((docSnap) => {
-              const data = docSnap.data();
-              if (data && data.id) {
-                remotos.push(data);
-              }
-            });
-
-            if (remotos.length > 0) {
-              const localRaw = localStorage.getItem('clinica_mefisa_usuarios_custom_v1');
-              const localList: any[] = localRaw ? JSON.parse(localRaw) : [];
-
-              const map = new Map<string, any>();
-              localList.forEach((u) => map.set(u.id, u));
-              remotos.forEach((u) => map.set(u.id, u));
-
-              const merged = Array.from(map.values());
-              localStorage.setItem('clinica_mefisa_usuarios_custom_v1', JSON.stringify(merged));
-              this.notify();
-            }
-          }
+          this.aplicarSnapshotGuias(snapshot);
         },
         (error) => {
-          if (this.handleFirestoreError(error)) return;
-          console.warn('Sync de Usuários aguardando conectividade:', error.message);
+          this.handleFirestoreError(error, OperationType.LIST, 'guias');
+        }
+      );
+      this.unsubscribers.push(unsubGuias);
+
+      // 5. Usuários e Senhas do Sistema
+      const unsubUsuarios = onSnapshot(
+        collection(db, 'usuarios'),
+        (snapshot) => {
+          this.aplicarSnapshotUsuarios(snapshot);
+        },
+        (error) => {
+          this.handleFirestoreError(error, OperationType.LIST, 'usuarios');
         }
       );
       this.unsubscribers.push(unsubUsuarios);
 
-      // 5. Sincronização de Tokens de Backups Inutilizados/Consumidos
-      const consumedCol = collection(db, 'consumed_backups');
+      // 6. Configurações Gerais, Procedimentos, Feriados, Lixeira e Auditoria
+      const unsubConfigs = onSnapshot(
+        collection(db, 'configuracoes'),
+        (snapshot) => {
+          this.aplicarSnapshotConfiguracoes(snapshot);
+        },
+        (error) => {
+          this.handleFirestoreError(error, OperationType.LIST, 'configuracoes');
+        }
+      );
+      this.unsubscribers.push(unsubConfigs);
+
+      // 7. Tokens de Backups Inutilizados/Consumidos
       const unsubConsumed = onSnapshot(
-        consumedCol,
+        collection(db, 'consumed_backups'),
         (snapshot) => {
           if (!snapshot.empty) {
             const remotosIds: string[] = [];
@@ -312,32 +662,77 @@ class CloudSyncManager {
           }
         },
         (error) => {
-          if (this.handleFirestoreError(error)) return;
-          console.warn('Sync de Backups Consumidos aguardando conectividade:', error.message);
+          this.handleFirestoreError(error, OperationType.LIST, 'consumed_backups');
         }
       );
       this.unsubscribers.push(unsubConsumed);
 
-      // Carga inicial leve apenas se a nuvem estiver vazia e quota permitir
+      // Seed controlado caso alguma coleção esteja vazia na nuvem
       this.uploadDadosLocaisParaNuvemSeNecessario();
     } catch (e) {
-      if (!this.handleFirestoreError(e)) {
-        console.error('Falha ao iniciar sincronização Firebase:', e);
-      }
+      this.handleFirestoreError(e, OperationType.LIST, 'initRealtimeSync');
     }
+  }
+
+  /**
+   * Força uma busca imediata de todas as coleções na nuvem para atualizar o navegador atual.
+   */
+  public async forcarPullDaNuvem(): Promise<{
+    pacientes: number;
+    prestadores: number;
+    autorizacoes: number;
+    guias: number;
+    usuarios: number;
+  }> {
+    const counts = { pacientes: 0, prestadores: 0, autorizacoes: 0, guias: 0, usuarios: 0 };
+    if (this.isQuotaExceeded() || typeof window === 'undefined') return counts;
+
+    try {
+      const [pacSnap, prestSnap, autSnap, guiasSnap, usrSnap, cfgSnap] = await Promise.all([
+        getDocs(collection(db, 'pacientes')),
+        getDocs(collection(db, 'prestadores')),
+        getDocs(collection(db, 'autorizacoes')),
+        getDocs(collection(db, 'guias')),
+        getDocs(collection(db, 'usuarios')),
+        getDocs(collection(db, 'configuracoes')),
+      ]);
+
+      counts.pacientes = pacSnap.size;
+      counts.prestadores = prestSnap.size;
+      counts.autorizacoes = autSnap.size;
+      counts.guias = guiasSnap.size;
+      counts.usuarios = usrSnap.size;
+
+      this.aplicarSnapshotPacientes(pacSnap);
+      this.aplicarSnapshotPrestadores(prestSnap);
+      this.aplicarSnapshotAutorizacoes(autSnap);
+      this.aplicarSnapshotGuias(guiasSnap);
+      this.aplicarSnapshotUsuarios(usrSnap);
+      this.aplicarSnapshotConfiguracoes(cfgSnap);
+
+      if (!this.prestadoresRemotosTemReais && pacSnap.size > 0) {
+        const restaurados = await this.verificarAutoRestauracaoPrestadores();
+        if (restaurados > 0) {
+          counts.prestadores = restaurados;
+        }
+      }
+    } catch (e: any) {
+      this.handleFirestoreError(e, OperationType.LIST, 'forcarPullDaNuvem');
+    }
+    return counts;
   }
 
   /**
    * Sincroniza um paciente individualmente na nuvem
    */
   public async salvarPacienteNuvem(paciente: Paciente): Promise<void> {
-    if (this.isQuotaExceeded() || !paciente?.id) return;
+    if (typeof window === 'undefined' || this.isQuotaExceeded() || !paciente?.id) return;
+    const docId = sanitizarDocId(paciente.id);
     try {
-      const ref = doc(db, 'pacientes', paciente.id);
-      await setDoc(ref, paciente, { merge: true });
+      const ref = doc(db, 'pacientes', docId);
+      await setDoc(ref, sanitizarParaFirestore({ ...paciente, id: paciente.id }), { merge: true });
     } catch (e: any) {
-      if (this.handleFirestoreError(e)) return;
-      console.warn('Erro ao salvar paciente no Firestore:', e);
+      this.handleFirestoreError(e, OperationType.WRITE, `pacientes/${docId}`);
     }
   }
 
@@ -345,13 +740,13 @@ class CloudSyncManager {
    * Deleta paciente da nuvem
    */
   public async removerPacienteNuvem(pacienteId: string): Promise<void> {
-    if (this.isQuotaExceeded() || !pacienteId) return;
+    if (typeof window === 'undefined' || this.isQuotaExceeded() || !pacienteId) return;
+    const docId = sanitizarDocId(pacienteId);
     try {
-      const ref = doc(db, 'pacientes', pacienteId);
+      const ref = doc(db, 'pacientes', docId);
       await deleteDoc(ref);
     } catch (e: any) {
-      if (this.handleFirestoreError(e)) return;
-      console.warn('Erro ao deletar paciente do Firestore:', e);
+      this.handleFirestoreError(e, OperationType.DELETE, `pacientes/${docId}`);
     }
   }
 
@@ -359,13 +754,69 @@ class CloudSyncManager {
    * Sincroniza autorização individualmente na nuvem
    */
   public async salvarAutorizacaoNuvem(autorizacao: AutorizacaoV2): Promise<void> {
-    if (this.isQuotaExceeded() || !autorizacao?.id) return;
+    if (typeof window === 'undefined' || this.isQuotaExceeded() || !autorizacao?.id) return;
+    const docId = sanitizarDocId(autorizacao.id);
     try {
-      const ref = doc(db, 'autorizacoes', autorizacao.id);
-      await setDoc(ref, autorizacao, { merge: true });
+      const ref = doc(db, 'autorizacoes', docId);
+      await setDoc(
+        ref,
+        sanitizarParaFirestore({
+          ...autorizacao,
+          id: autorizacao.id,
+          pacienteNome: autorizacao.pacienteNome || 'Paciente',
+        }),
+        { merge: true }
+      );
     } catch (e: any) {
-      if (this.handleFirestoreError(e)) return;
-      console.warn('Erro ao salvar autorização no Firestore:', e);
+      this.handleFirestoreError(e, OperationType.WRITE, `autorizacoes/${docId}`);
+    }
+  }
+
+  /**
+   * Remove autorização da nuvem
+   */
+  public async removerAutorizacaoNuvem(autorizacaoId: string): Promise<void> {
+    if (typeof window === 'undefined' || this.isQuotaExceeded() || !autorizacaoId) return;
+    const docId = sanitizarDocId(autorizacaoId);
+    try {
+      await deleteDoc(doc(db, 'autorizacoes', docId));
+    } catch (e: any) {
+      this.handleFirestoreError(e, OperationType.DELETE, `autorizacoes/${docId}`);
+    }
+  }
+
+  /**
+   * Sincroniza guia de faturamento individualmente na nuvem
+   */
+  public async salvarGuiaNuvem(guia: GuiaDigitacao): Promise<void> {
+    if (typeof window === 'undefined' || this.isQuotaExceeded() || !guia?.id) return;
+    const docId = sanitizarDocId(guia.id);
+    try {
+      const ref = doc(db, 'guias', docId);
+      await setDoc(
+        ref,
+        sanitizarParaFirestore({
+          ...guia,
+          id: guia.id,
+          numeroGuia: guia.numeroGuia ?? '',
+        }),
+        { merge: true }
+      );
+    } catch (e: any) {
+      this.handleFirestoreError(e, OperationType.WRITE, `guias/${docId}`);
+    }
+  }
+
+  /**
+   * Remove guia da nuvem
+   */
+  public async removerGuiaNuvem(guiaId: string): Promise<void> {
+    if (typeof window === 'undefined' || this.isQuotaExceeded() || !guiaId) return;
+    const docId = sanitizarDocId(guiaId);
+    try {
+      await deleteDoc(doc(db, 'guias', docId));
+    } catch (e: any) {
+      this.handleFirestoreError(e, OperationType.DELETE, `guias/${docId}`);
     }
   }
 
@@ -373,13 +824,26 @@ class CloudSyncManager {
    * Sincroniza prestador na nuvem
    */
   public async salvarPrestadorNuvem(prestador: Prestador): Promise<void> {
-    if (this.isQuotaExceeded() || !prestador?.id) return;
+    if (typeof window === 'undefined' || this.isQuotaExceeded() || !prestador?.id || !prestador?.nome) return;
+    const docId = sanitizarDocId(prestador.id);
     try {
-      const ref = doc(db, 'prestadores', prestador.id);
-      await setDoc(ref, prestador, { merge: true });
+      const ref = doc(db, 'prestadores', docId);
+      await setDoc(ref, sanitizarParaFirestore({ ...prestador, id: prestador.id }), { merge: true });
     } catch (e: any) {
-      if (this.handleFirestoreError(e)) return;
-      console.warn('Erro ao salvar prestador no Firestore:', e);
+      this.handleFirestoreError(e, OperationType.WRITE, `prestadores/${docId}`);
+    }
+  }
+
+  /**
+   * Remove prestador da nuvem
+   */
+  public async removerPrestadorNuvem(prestadorId: string): Promise<void> {
+    if (typeof window === 'undefined' || this.isQuotaExceeded() || !prestadorId) return;
+    const docId = sanitizarDocId(prestadorId);
+    try {
+      await deleteDoc(doc(db, 'prestadores', docId));
+    } catch (e: any) {
+      this.handleFirestoreError(e, OperationType.DELETE, `prestadores/${docId}`);
     }
   }
 
@@ -387,13 +851,46 @@ class CloudSyncManager {
    * Sincroniza usuário e senha na nuvem
    */
   public async salvarUsuarioNuvem(usuario: any): Promise<void> {
-    if (this.isQuotaExceeded() || !usuario?.id) return;
+    if (typeof window === 'undefined' || this.isQuotaExceeded() || !usuario?.id || !usuario?.nome) return;
+    const docId = sanitizarDocId(usuario.id);
     try {
-      const ref = doc(db, 'usuarios', usuario.id);
-      await setDoc(ref, usuario, { merge: true });
+      const ref = doc(db, 'usuarios', docId);
+      await setDoc(ref, sanitizarParaFirestore({ ...usuario, id: usuario.id }), { merge: true });
     } catch (e: any) {
-      if (this.handleFirestoreError(e)) return;
-      console.warn('Erro ao salvar usuário no Firestore:', e);
+      this.handleFirestoreError(e, OperationType.WRITE, `usuarios/${docId}`);
+    }
+  }
+
+  /**
+   * Remove usuário da nuvem
+   */
+  public async removerUsuarioNuvem(usuarioId: string): Promise<void> {
+    if (typeof window === 'undefined' || this.isQuotaExceeded() || !usuarioId) return;
+    const docId = sanitizarDocId(usuarioId);
+    try {
+      await deleteDoc(doc(db, 'usuarios', docId));
+    } catch (e: any) {
+      this.handleFirestoreError(e, OperationType.DELETE, `usuarios/${docId}`);
+    }
+  }
+
+  /**
+   * Sincroniza um bloco de configuração/regras/lixeira/auditoria na coleção configuracoes
+   */
+  public async salvarConfiguracaoNuvem(configId: string, tipo: string, dados: unknown): Promise<void> {
+    if (typeof window === 'undefined' || this.isQuotaExceeded() || !configId) return;
+    const docId = sanitizarDocId(configId);
+    try {
+      const payload = {
+        id: docId,
+        tipo,
+        dadosJson: JSON.stringify(dados),
+        atualizadoEm: new Date().toISOString(),
+      };
+      if (payload.dadosJson.length > 850000) return; // Respeita limite de 1MB do Firestore
+      await setDoc(doc(db, 'configuracoes', docId), payload, { merge: true });
+    } catch (e: any) {
+      this.handleFirestoreError(e, OperationType.WRITE, `configuracoes/${docId}`);
     }
   }
 
@@ -401,22 +898,87 @@ class CloudSyncManager {
    * Sincroniza token de backup inutilizado na nuvem
    */
   public async salvarBackupConsumidoNuvem(backupId: string): Promise<void> {
-    if (this.isQuotaExceeded() || !backupId) return;
+    if (typeof window === 'undefined' || this.isQuotaExceeded() || !backupId) return;
+    const docId = sanitizarDocId(backupId);
     try {
-      const ref = doc(db, 'consumed_backups', backupId);
+      const ref = doc(db, 'consumed_backups', docId);
       await setDoc(ref, { backupId, consumedAt: new Date().toISOString() }, { merge: true });
     } catch (e: any) {
-      if (this.handleFirestoreError(e)) return;
-      console.warn('Erro ao registrar backup consumido no Firestore:', e);
+      this.handleFirestoreError(e, OperationType.WRITE, `consumed_backups/${docId}`);
     }
   }
 
   /**
-   * Se este navegador já possui dados cadastrados no LocalStorage e a nuvem estiver vazia,
+   * Envia todos os dados atuais do LocalStorage para o Firestore (ex: após restaurar um backup .json)
+   */
+  public async sincronizarTudoLocalParaNuvem(): Promise<void> {
+    if (this.isQuotaExceeded() || typeof window === 'undefined') return;
+    try {
+      const localPacRaw = localStorage.getItem('mefisa_pacientes_v2');
+      if (localPacRaw) {
+        const pacientes: Paciente[] = JSON.parse(localPacRaw);
+        for (const p of pacientes) {
+          if (this.isQuotaExceeded()) break;
+          if (p?.id && p?.nome) await this.salvarPacienteNuvem(p);
+        }
+      }
+
+      const localPrestRaw = localStorage.getItem('clinica_mefisa_prestadores_v2');
+      if (localPrestRaw) {
+        const prestadores: Prestador[] = JSON.parse(localPrestRaw);
+        for (const pr of prestadores) {
+          if (this.isQuotaExceeded()) break;
+          if (pr?.id && pr?.nome) await this.salvarPrestadorNuvem(pr);
+        }
+      }
+
+      const localAutRaw = localStorage.getItem('clinica_mefisa_autorizacoes_v2');
+      if (localAutRaw) {
+        const autorizacoes: AutorizacaoV2[] = JSON.parse(localAutRaw);
+        for (const a of autorizacoes) {
+          if (this.isQuotaExceeded()) break;
+          if (a?.id) await this.salvarAutorizacaoNuvem(a);
+        }
+      }
+
+      const localGuiasRaw = localStorage.getItem('clinica_mefisa_guias_faturamento_v2');
+      if (localGuiasRaw) {
+        const guias: GuiaDigitacao[] = JSON.parse(localGuiasRaw);
+        for (const g of guias) {
+          if (this.isQuotaExceeded()) break;
+          if (g?.id) await this.salvarGuiaNuvem(g);
+        }
+      }
+
+      const localUsrRaw = localStorage.getItem('clinica_mefisa_usuarios_custom_v1');
+      if (localUsrRaw) {
+        const usuarios: any[] = JSON.parse(localUsrRaw);
+        for (const u of usuarios) {
+          if (this.isQuotaExceeded()) break;
+          if (u?.id && u?.nome) await this.salvarUsuarioNuvem(u);
+        }
+      }
+
+      for (const [cfgId, meta] of Object.entries(CONFIG_STORAGE_MAP)) {
+        if (this.isQuotaExceeded()) break;
+        const raw = localStorage.getItem(meta.storageKey);
+        if (raw) {
+          try {
+            await this.salvarConfiguracaoNuvem(cfgId, meta.tipo, JSON.parse(raw));
+          } catch {}
+        }
+      }
+    } catch (err: any) {
+      this.handleFirestoreError(err, OperationType.WRITE, 'sincronizarTudoLocalParaNuvem');
+    }
+  }
+
+  /**
+   * Se este navegador já possui dados cadastrados no LocalStorage e alguma coleção da nuvem estiver vazia,
    * sobe os dados locais automaticamente para a nuvem de forma controlada.
    */
   public async uploadDadosLocaisParaNuvemSeNecessario(): Promise<void> {
-    if (this.isQuotaExceeded()) return;
+    if (this.isQuotaExceeded() || typeof window === 'undefined') return;
     try {
       // 1. Pacientes
       const pacSnap = await getDocs(collection(db, 'pacientes'));
@@ -426,8 +988,8 @@ class CloudSyncManager {
           const pacientes: Paciente[] = JSON.parse(localPacRaw);
           for (const p of pacientes) {
             if (this.isQuotaExceeded()) break;
-            if (p.id) {
-              await setDoc(doc(db, 'pacientes', p.id), p, { merge: true });
+            if (p?.id && p?.nome) {
+              await this.salvarPacienteNuvem(p);
             }
           }
         }
@@ -435,16 +997,19 @@ class CloudSyncManager {
 
       if (this.isQuotaExceeded()) return;
 
-      // 2. Prestadores
+      // 2. Prestadores (somente sobe se houver registros reais, evitando subir apenas defaults de semente)
       const prestSnap = await getDocs(collection(db, 'prestadores'));
       if (prestSnap.empty) {
         const localPrestRaw = localStorage.getItem('clinica_mefisa_prestadores_v2');
         if (localPrestRaw) {
           const prestadores: Prestador[] = JSON.parse(localPrestRaw);
-          for (const pr of prestadores) {
-            if (this.isQuotaExceeded()) break;
-            if (pr.id) {
-              await setDoc(doc(db, 'prestadores', pr.id), pr, { merge: true });
+          const temReais = prestadores.some((pr) => pr?.id && !SEED_DEFAULT_PRESTADOR_IDS.has(pr.id));
+          if (temReais) {
+            for (const pr of prestadores) {
+              if (this.isQuotaExceeded()) break;
+              if (pr?.id && pr?.nome && !SEED_DEFAULT_PRESTADOR_IDS.has(pr.id)) {
+                await this.salvarPrestadorNuvem(pr);
+              }
             }
           }
         }
@@ -460,16 +1025,31 @@ class CloudSyncManager {
           const autorizacoes: AutorizacaoV2[] = JSON.parse(localAutRaw);
           for (const a of autorizacoes) {
             if (this.isQuotaExceeded()) break;
-            if (a.id) {
-              await setDoc(doc(db, 'autorizacoes', a.id), a, { merge: true });
+            if (a?.id) {
+              await this.salvarAutorizacaoNuvem(a);
+            }
+          }
+        }
+      }
+
+      if (this.isQuotaExceeded()) return;
+
+      // 4. Guias
+      const guiasSnap = await getDocs(collection(db, 'guias'));
+      if (guiasSnap.empty) {
+        const localGuiasRaw = localStorage.getItem('clinica_mefisa_guias_faturamento_v2');
+        if (localGuiasRaw) {
+          const guias: GuiaDigitacao[] = JSON.parse(localGuiasRaw);
+          for (const g of guias) {
+            if (this.isQuotaExceeded()) break;
+            if (g?.id) {
+              await this.salvarGuiaNuvem(g);
             }
           }
         }
       }
     } catch (err: any) {
-      if (!this.handleFirestoreError(err)) {
-        console.warn('Seed inicial de dados locais para Firestore:', err);
-      }
+      this.handleFirestoreError(err, OperationType.WRITE, 'uploadDadosLocaisParaNuvemSeNecessario');
     }
   }
 }

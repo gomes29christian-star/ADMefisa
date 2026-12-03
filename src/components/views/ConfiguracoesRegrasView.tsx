@@ -69,6 +69,20 @@ export const ConfiguracoesRegrasView: React.FC<ConfiguracoesRegrasViewProps> = (
   const [salvoFeedback, setSalvoFeedback] = useState(false);
   const [isModalProcedimentosOpen, setIsModalProcedimentosOpen] = useState(false);
 
+  React.useEffect(() => {
+    const recarregarConfigs = () => {
+      setFeriados(HolidayService.obterFeriados());
+      setNotificacoesGestao(obterNotificacoesAnomalia());
+      setPreferenciasNotificacao(obterPreferenciasNotificacao());
+    };
+    window.addEventListener('configuracoes_updated', recarregarConfigs);
+    window.addEventListener('cloud_sync_updated', recarregarConfigs);
+    return () => {
+      window.removeEventListener('configuracoes_updated', recarregarConfigs);
+      window.removeEventListener('cloud_sync_updated', recarregarConfigs);
+    };
+  }, []);
+
   const handleSalvarPreferencias = (novasPrefs: PreferenciasNotificacaoGestao) => {
     setPreferenciasNotificacao(novasPrefs);
     salvarPreferenciasNotificacao(novasPrefs);

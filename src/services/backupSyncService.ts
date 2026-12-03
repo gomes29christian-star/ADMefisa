@@ -340,6 +340,13 @@ export const BackupSyncService = {
         this.registrarBackupConsumido(backupId);
       }
 
+      // Sincronizar os dados restaurados para a nuvem Firestore e notificar todas as telas
+      CloudSyncService.sincronizarTudoLocalParaNuvem().catch(() => {});
+      try {
+        window.dispatchEvent(new CustomEvent('cloud_sync_updated'));
+        window.dispatchEvent(new Event('storage'));
+      } catch {}
+
       return {
         sucesso: true,
         mensagem: `✅ RESTAURAÇÃO CONCLUÍDA: Backup criptografado importado com sucesso (${chaves.length} coleções de dados)! Este arquivo específico foi INUTILIZADO e não poderá ser reimportado.`,

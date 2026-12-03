@@ -10,6 +10,14 @@ import {
   PendenciaOperacional,
   Usuario,
 } from '../types/clinic';
+import { CloudSyncService } from '../services/cloudSyncService';
+import {
+  isRegistroPlaceholder,
+  normalizarTextoComparacao,
+  reconstruirPrestadoresDePacientes,
+  SEED_DEFAULT_PRESTADOR_IDS,
+} from '../services/prestadoresRecoveryService';
+import { AutorizacaoV2 } from '../types/autorizacao';
 
 export const MOCK_USUARIOS: Usuario[] = [
   {
@@ -66,6 +74,7 @@ export const MOCK_USUARIOS: Usuario[] = [
 ];
 
 const STORAGE_KEY_PRESTADORES = 'clinica_mefisa_prestadores_v2';
+const STORAGE_KEY_PRESTADORES_DELETADOS = 'clinica_mefisa_prestadores_deletados_v1';
 
 export const sanitizarPrestadorExternoCrm = (p: Prestador): Prestador => {
   if (!p) return p;
@@ -85,7 +94,7 @@ export const sanitizarPrestadorExternoCrm = (p: Prestador): Prestador => {
 
 /**
  * Remove membros duplicados da lista de Doutores/Prestadores com base no CPF,
- * Registro Profissional (Conselho + Número) ou Nome.
+ * Registro Profissional (Conselho + Número, ignorando placeholders) ou Nome.
  */
 export const deduplicarPrestadores = (lista: Prestador[]): Prestador[] => {
   if (!Array.isArray(lista)) return [];
@@ -97,9 +106,10 @@ export const deduplicarPrestadores = (lista: Prestador[]): Prestador[] => {
     if (!pBruto || !pBruto.nome || typeof pBruto.nome !== 'string') continue;
     const p = sanitizarPrestadorExternoCrm(pBruto);
 
-    const nomeNorm = p.nome.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+    const nomeNorm = normalizarTextoComparacao(p.nome);
     const cpfLimpo = (p.cpf || '').replace(/\D/g, '').trim();
-    const regLimpo = (p.crmOuCrp || '').toLowerCase().replace(/[^a-z0-9]/g, '').trim();
+    const regIgnoravel = isRegistroPlaceholder(p.crmOuCrp);
+    const regLimpo = regIgnoravel ? '' : (p.crmOuCrp || '').toLowerCase().replace(/[^a-z0-9]/g, '').trim();
     const orgaoNorm = (p.orgaoClasse || '').toLowerCase().trim();
 
     const chaveCpf = cpfLimpo ? `cpf_${cpfLimpo}` : null;
@@ -194,7 +204,6 @@ const carregarPrestadoresIniciais = (): Prestador[] => {
     if (saved) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        // Atualiza CBOs legados se pertencerem aos prestadores padrão
         const mapeados = parsed.map((p) => {
           const padrao = PRESTADORES_PADRAO_INICIAIS.find((i) => i.id === p.id);
           if (padrao) {
@@ -231,15 +240,121 @@ export const obterPrestadoresStorage = (): Prestador[] => {
 
 export const MOCK_PRESTADORES: Prestador[] = carregarPrestadoresIniciais();
 
+if (typeof window !== 'undefined') {
+  window.addEventListener('prestadores_updated', () => {
+    const atualizados = carregarPrestadoresIniciais();
+    MOCK_PRESTADORES.length = 0;
+    MOCK_PRESTADORES.push(...atualizados);
+  });
+}
+
 export const salvarPrestadoresStorage = (prestadores: Prestador[]) => {
   try {
     const limpos = deduplicarPrestadores(prestadores);
-    localStorage.setItem(STORAGE_KEY_PRESTADORES, JSON.stringify(limpos));
+    if (typeof window !== 'undefined' && window.localStorage) {
+      let anteriores: Prestador[] = [];
+      try {
+        const rawAnt = localStorage.getItem(STORAGE_KEY_PRESTADORES);
+        if (rawAnt) {
+          const parsedAnt = JSON.parse(rawAnt);
+          if (Array.isArray(parsedAnt)) anteriores = parsedAnt;
+        }
+      } catch {}
+
+      localStorage.setItem(STORAGE_KEY_PRESTADORES, JSON.stringify(limpos));
+
+      const mapaAnt = new Map<string, string>();
+      anteriores.forEach((p) => {
+        if (p?.id) mapaAnt.set(p.id, JSON.stringify(p));
+      });
+      const idsAtuais = new Set<string>();
+
+      limpos.forEach((p) => {
+        if (!p?.id) return;
+        idsAtuais.add(p.id);
+        if (mapaAnt.get(p.id) !== JSON.stringify(p)) {
+          CloudSyncService.salvarPrestadorNuvem(p).catch(() => {});
+        }
+      });
+
+      const removidosNestaAcao: string[] = [];
+      anteriores.forEach((p) => {
+        if (p?.id && !idsAtuais.has(p.id)) {
+          if (!SEED_DEFAULT_PRESTADOR_IDS.has(p.id)) {
+            removidosNestaAcao.push(p.id);
+          }
+          CloudSyncService.removerPrestadorNuvem(p.id).catch(() => {});
+        }
+      });
+
+      if (removidosNestaAcao.length > 0) {
+        try {
+          const rawDel = localStorage.getItem(STORAGE_KEY_PRESTADORES_DELETADOS);
+          const delArr: string[] = rawDel ? JSON.parse(rawDel) : [];
+          const delSet = new Set([...(Array.isArray(delArr) ? delArr : []), ...removidosNestaAcao]);
+          localStorage.setItem(STORAGE_KEY_PRESTADORES_DELETADOS, JSON.stringify(Array.from(delSet)));
+        } catch {}
+      }
+
+      setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('prestadores_updated'));
+        window.dispatchEvent(new Event('storage'));
+      }, 0);
+    }
     MOCK_PRESTADORES.length = 0;
     MOCK_PRESTADORES.push(...limpos);
   } catch (e) {
     console.error('Erro ao salvar prestadores no localStorage', e);
   }
+};
+
+/**
+ * Reconstrói e restaura Doutores Mefisa e Prestadores Externos a partir dos pacientes
+ * e autorizações já sincronizados no sistema, salvando localmente e na nuvem.
+ */
+export const restaurarPrestadoresDosPacientes = (): {
+  restauradosCount: number;
+  novosMefisa: number;
+  novosPrestadores: number;
+  totalMefisa: number;
+  totalPrestadores: number;
+} => {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return { restauradosCount: 0, novosMefisa: 0, novosPrestadores: 0, totalMefisa: 0, totalPrestadores: 0 };
+  }
+
+  let pacientes: Paciente[] = [];
+  let autorizacoes: AutorizacaoV2[] = [];
+  try {
+    const rawPac = localStorage.getItem('mefisa_pacientes_v2');
+    if (rawPac) pacientes = JSON.parse(rawPac);
+  } catch {}
+  try {
+    const rawAut = localStorage.getItem('clinica_mefisa_autorizacoes_v2');
+    if (rawAut) autorizacoes = JSON.parse(rawAut);
+  } catch {}
+
+  const existentes = obterPrestadoresStorage();
+  const res = reconstruirPrestadoresDePacientes(pacientes, existentes, new Set(), autorizacoes);
+
+  // Como foi uma restauração solicitada pelo usuário, limpa a lista de excluídos
+  try {
+    localStorage.removeItem(STORAGE_KEY_PRESTADORES_DELETADOS);
+  } catch {}
+
+  salvarPrestadoresStorage(res.prestadores);
+
+  const finais = deduplicarPrestadores(res.prestadores);
+  const totalMefisa = finais.filter((p) => p.tipo === 'MEFISA' || (!p.tipo && p.pastaAtribuida?.includes('Mefisa'))).length;
+  const totalPrestadores = finais.filter((p) => p.tipo === 'PRESTADOR' || (p.pastaAtribuida && !p.pastaAtribuida.includes('Mefisa'))).length;
+
+  return {
+    restauradosCount: res.restauradosCount,
+    novosMefisa: res.novosMefisa,
+    novosPrestadores: res.novosPrestadores,
+    totalMefisa,
+    totalPrestadores,
+  };
 };
 
 export const MOCK_CONVENIOS: Convenio[] = [

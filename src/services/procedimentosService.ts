@@ -1,4 +1,5 @@
 import { Procedimento } from '../types/clinic';
+import { CloudSyncService } from './cloudSyncService';
 
 export type CategoriaProcedimento = 'ABA_REGULAR' | 'AVALIACAO_ABA' | 'REAVALIACAO_ABA' | 'CONVENCIONAL' | 'OUTROS';
 
@@ -382,6 +383,12 @@ export class ProcedimentosService {
   public static salvarTodos(procedimentos: ProcedimentoCompleto[]): void {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(procedimentos));
+      CloudSyncService.salvarConfiguracaoNuvem('procedimentos_tuss', 'PROCEDIMENTOS_TUSS', procedimentos).catch(() => {});
+      if (typeof window !== 'undefined') {
+        setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('configuracoes_updated'));
+        }, 0);
+      }
     } catch {
       // ignore
     }
@@ -450,6 +457,12 @@ export class ProcedimentosService {
   public static resetarPadroes(): ProcedimentoCompleto[] {
     try {
       localStorage.removeItem(STORAGE_KEY);
+      CloudSyncService.salvarConfiguracaoNuvem('procedimentos_tuss', 'PROCEDIMENTOS_TUSS', PROCEDIMENTOS_INICIAIS).catch(() => {});
+      if (typeof window !== 'undefined') {
+        setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('configuracoes_updated'));
+        }, 0);
+      }
     } catch {
       // ignore
     }

@@ -1,4 +1,5 @@
 import { EventoAuditoria, PapelUsuario } from '../types/clinic';
+import { CloudSyncService } from './cloudSyncService';
 
 export interface EventoAuditoriaCompleto extends EventoAuditoria {
   dataIso?: string;
@@ -80,6 +81,7 @@ export class AuditoriaService {
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         localStorage.setItem(STORAGE_KEY_AUDITORIA_GERAL, JSON.stringify(logsAtualizados));
+        CloudSyncService.salvarConfiguracaoNuvem('auditoria_geral', 'AUDITORIA_GERAL', logsAtualizados.slice(0, 200)).catch(() => {});
       }
     } catch (e) {
       console.error('Erro ao salvar log de auditoria', e);
@@ -96,6 +98,8 @@ export class AuditoriaService {
       if (typeof window !== 'undefined' && window.localStorage) {
         localStorage.setItem(STORAGE_KEY_AUDITORIA_GERAL, JSON.stringify([]));
         localStorage.setItem('mefisa_auditoria_pacientes_v1', JSON.stringify([]));
+        CloudSyncService.salvarConfiguracaoNuvem('auditoria_geral', 'AUDITORIA_GERAL', []).catch(() => {});
+        CloudSyncService.salvarConfiguracaoNuvem('auditoria_pacientes', 'AUDITORIA_PACIENTES', []).catch(() => {});
       }
     } catch {}
   }
@@ -110,6 +114,7 @@ export class AuditoriaService {
       const filtrados = logsAtuais.filter((l) => !setIds.has(l.id));
       if (typeof window !== 'undefined' && window.localStorage) {
         localStorage.setItem(STORAGE_KEY_AUDITORIA_GERAL, JSON.stringify(filtrados));
+        CloudSyncService.salvarConfiguracaoNuvem('auditoria_geral', 'AUDITORIA_GERAL', filtrados.slice(0, 200)).catch(() => {});
       }
       return logsAtuais.length - filtrados.length;
     } catch {

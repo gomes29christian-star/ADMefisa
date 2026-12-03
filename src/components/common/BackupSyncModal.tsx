@@ -13,6 +13,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { BackupSyncService } from '../../services/backupSyncService';
+import { CloudSyncService } from '../../services/cloudSyncService';
 
 interface BackupSyncModalProps {
   isOpen: boolean;
@@ -30,6 +31,7 @@ export const BackupSyncModal: React.FC<BackupSyncModalProps> = ({
   const [importTexto, setImportTexto] = useState('');
   const [feedback, setFeedback] = useState<{ tipo: 'sucesso' | 'erro'; texto: string } | null>(null);
   const [modoManual, setModoManual] = useState(false);
+  const [sincronizandoNuvem, setSincronizandoNuvem] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -37,6 +39,9 @@ export const BackupSyncModal: React.FC<BackupSyncModalProps> = ({
       setResumo(BackupSyncService.obterResumoLocal());
       setFeedback(null);
     }
+    const atualizarResumo = () => setResumo(BackupSyncService.obterResumoLocal());
+    window.addEventListener('cloud_sync_updated', atualizarResumo);
+    return () => window.removeEventListener('cloud_sync_updated', atualizarResumo);
   }, [isOpen]);
 
   if (!isOpen) return null;
@@ -73,16 +78,40 @@ export const BackupSyncModal: React.FC<BackupSyncModalProps> = ({
     }
   };
 
+  const handleSincronizarNuvem = async () => {
+    setSincronizandoNuvem(true);
+    setFeedback(null);
+    try {
+      await CloudSyncService.forcarPullDaNuvem();
+      await CloudSyncService.sincronizarTudoLocalParaNuvem();
+      const novoResumo = BackupSyncService.obterResumoLocal();
+      setResumo(novoResumo);
+      if (onDataRestored) onDataRestored();
+      setFeedback({
+        tipo: 'sucesso',
+        texto: `Sincronização concluída: ${novoResumo.pacientes} pacientes, ${novoResumo.autorizacoes} autorizações, ${novoResumo.guias} guias e ${novoResumo.usuarios} usuários atualizados.`,
+      });
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setFeedback({ tipo: 'erro', texto: `Não foi possível concluir a sincronização agora: ${msg}` });
+    } finally {
+      setSincronizandoNuvem(false);
+    }
+  };
+
   const handleArquivoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     const reader = new FileReader();
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       const content = event.target?.result as string;
       const res = BackupSyncService.restaurarBackup(content);
       if (res.sucesso) {
         setFeedback({ tipo: 'sucesso', texto: res.mensagem });
+        try {
+          await CloudSyncService.sincronizarTudoLocalParaNuvem();
+        } catch {}
         setTimeout(() => {
           if (onDataRestored) onDataRestored();
           window.location.reload();
@@ -94,7 +123,7 @@ export const BackupSyncModal: React.FC<BackupSyncModalProps> = ({
     reader.readAsText(file);
   };
 
-  const handleRestaurarTexto = () => {
+  const handleRestaurarTexto = async () => {
     if (!importTexto.trim()) {
       setFeedback({ tipo: 'erro', texto: 'Cole os dados do backup antes de confirmar.' });
       return;
@@ -103,6 +132,9 @@ export const BackupSyncModal: React.FC<BackupSyncModalProps> = ({
     const res = BackupSyncService.restaurarBackup(importTexto.trim());
     if (res.sucesso) {
       setFeedback({ tipo: 'sucesso', texto: res.mensagem });
+      try {
+        await CloudSyncService.sincronizarTudoLocalParaNuvem();
+      } catch {}
       setTimeout(() => {
         if (onDataRestored) onDataRestored();
         window.location.reload();
@@ -286,8 +318,16 @@ export const BackupSyncModal: React.FC<BackupSyncModalProps> = ({
         )}
 
         {/* Rodapé informativo */}
-        <div className="flex items-center justify-between text-xs text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
-          <span>Clínica Mefisa &copy; Sistema Integrado</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <button
+            type="button"
+            disabled={sincronizandoNuvem}
+            onClick={handleSincronizarNuvem}
+            className="px-3.5 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 font-bold hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${sincronizandoNuvem ? 'animate-spin' : ''}`} />
+            <span>{sincronizandoNuvem ? 'Sincronizando...' : 'Sincronizar Agora com a Nuvem'}</span>
+          </button>
           <button
             type="button"
             onClick={onClose}

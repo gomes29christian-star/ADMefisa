@@ -22,7 +22,7 @@ import {
   RotateCcw,
   Save,
 } from 'lucide-react';
-import { MOCK_GUIAS, MOCK_PRESTADORES } from '../../data/mockClinicData';
+import { MOCK_GUIAS, MOCK_PRESTADORES, obterPrestadoresStorage } from '../../data/mockClinicData';
 import {
   validarDuplicidadeGuia,
   gerarChaveDuplicidade,
@@ -274,11 +274,13 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
     window.addEventListener('guias_updated', atualizarGuias as EventListener);
     window.addEventListener('pacientes_updated', atualizarGuias as EventListener);
     window.addEventListener('paciente_dados_globalmente_atualizados', atualizarGuias as EventListener);
+    window.addEventListener('cloud_sync_updated', atualizarGuias as EventListener);
     return () => {
       window.removeEventListener('storage', atualizarGuias);
       window.removeEventListener('guias_updated', atualizarGuias as EventListener);
       window.removeEventListener('pacientes_updated', atualizarGuias as EventListener);
       window.removeEventListener('paciente_dados_globalmente_atualizados', atualizarGuias as EventListener);
+      window.removeEventListener('cloud_sync_updated', atualizarGuias as EventListener);
     };
   }, []);
 
@@ -286,8 +288,17 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
   const [funcionarios, setFuncionarios] = useState<Usuario[]>([]);
 
   useEffect(() => {
-    const usrs = carregarUsuariosIniciais();
-    setFuncionarios(usrs.filter((u) => u.ativo));
+    const atualizarFuncionarios = () => {
+      const usrs = carregarUsuariosIniciais();
+      setFuncionarios(usrs.filter((u) => u.ativo));
+    };
+    atualizarFuncionarios();
+    window.addEventListener('usuarios_updated', atualizarFuncionarios as EventListener);
+    window.addEventListener('cloud_sync_updated', atualizarFuncionarios as EventListener);
+    return () => {
+      window.removeEventListener('usuarios_updated', atualizarFuncionarios as EventListener);
+      window.removeEventListener('cloud_sync_updated', atualizarFuncionarios as EventListener);
+    };
   }, []);
 
   // Autorizações concluídas vindas do Centro de Controle com sincronização automática
@@ -296,13 +307,18 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
   useEffect(() => {
     const atualizarAutorizacoes = () => {
       const auts = carregarAutorizacoesIniciais();
-      salvarAutorizacoesStorage(auts);
       setAutorizacoesConcluidas(auts.filter((a) => a.status === 'CONCLUIDO' || a.status === 'DIGITADA'));
     };
     atualizarAutorizacoes();
     window.addEventListener('storage', atualizarAutorizacoes);
+    window.addEventListener('autorizacoes_updated', atualizarAutorizacoes as EventListener);
+    window.addEventListener('pacientes_updated', atualizarAutorizacoes as EventListener);
+    window.addEventListener('cloud_sync_updated', atualizarAutorizacoes as EventListener);
     return () => {
       window.removeEventListener('storage', atualizarAutorizacoes);
+      window.removeEventListener('autorizacoes_updated', atualizarAutorizacoes as EventListener);
+      window.removeEventListener('pacientes_updated', atualizarAutorizacoes as EventListener);
+      window.removeEventListener('cloud_sync_updated', atualizarAutorizacoes as EventListener);
     };
   }, []);
 
@@ -314,7 +330,20 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
   // Campos de entrada para o Faturamento/Digitação no Drawer
   const [numeroContaInput, setNumeroContaInput] = useState<string>('');
   const [erroNumeroConta, setErroNumeroConta] = useState<string | null>(null);
-  const [pastaDoutoraInput, setPastaDoutoraInput] = useState<string>(MOCK_PRESTADORES[0]?.nome || 'Dra. Ana Beatriz');
+  const [prestadoresLista, setPrestadoresLista] = useState<Prestador[]>(() => obterPrestadoresStorage());
+  useEffect(() => {
+    const syncPrest = () => setPrestadoresLista(obterPrestadoresStorage());
+    window.addEventListener('prestadores_updated', syncPrest);
+    window.addEventListener('cloud_sync_updated', syncPrest);
+    window.addEventListener('storage', syncPrest);
+    return () => {
+      window.removeEventListener('prestadores_updated', syncPrest);
+      window.removeEventListener('cloud_sync_updated', syncPrest);
+      window.removeEventListener('storage', syncPrest);
+    };
+  }, []);
+
+  const [pastaDoutoraInput, setPastaDoutoraInput] = useState<string>(prestadoresLista[0]?.nome || MOCK_PRESTADORES[0]?.nome || 'Dra. Ana Beatriz');
   const [poloInput, setPoloInput] = useState<'M1' | 'M2' | 'ON' | 'Polo 1' | 'Polo 2' | 'Polo ON'>('M1');
   const [responsavelColocacaoPastaInput, setResponsavelColocacaoPastaInput] = useState<string>('Maria Clara Fonseca');
   const [dataColocacaoPastaInput, setDataColocacaoPastaInput] = useState<string>('');
@@ -2826,9 +2855,7 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
                         (p.nome && p.nome.toLowerCase().trim() === (guiaSelecionadaDrawer.pacienteNome || '').toLowerCase().trim())
                     );
 
-                    const todosPrestadores: Prestador[] = typeof window !== 'undefined' && localStorage.getItem('clinica_mefisa_prestadores_v2')
-                      ? JSON.parse(localStorage.getItem('clinica_mefisa_prestadores_v2') || '[]')
-                      : MOCK_PRESTADORES;
+                    const todosPrestadores: Prestador[] = prestadoresLista.length > 0 ? prestadoresLista : MOCK_PRESTADORES;
 
                     // 1. Tenta obter dos doutores atendentes Mefisa do paciente
                     if (pacEncontrado?.doutoresAtendentesNomes && pacEncontrado.doutoresAtendentesNomes.length > 0) {
@@ -2991,7 +3018,7 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
                     onChange={(e) => setPastaDoutoraInput(e.target.value)}
                     className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 rounded-xl text-xs font-bold text-slate-800 dark:text-white focus:outline-emerald-600"
                   >
-                    {MOCK_PRESTADORES.map((p) => (
+                    {(prestadoresLista.length > 0 ? prestadoresLista : MOCK_PRESTADORES).map((p) => (
                       <option key={p.id} value={`Pasta ${p.nome}`}>
                         Pasta {p.nome} ({p.orgaoClasse} {p.crmOuCrp})
                       </option>

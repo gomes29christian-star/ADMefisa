@@ -371,12 +371,19 @@ export class PacientesService {
   static persistirPacientes(pacientes: Paciente[]): void {
     memoriaPacientes = pacientes;
     if (typeof window !== 'undefined' && window.localStorage) {
+      let anteriores: Paciente[] = [];
       try {
-        const sanitizados = this.sanitizarPacientesParaStorage(pacientes);
+        const rawAnt = localStorage.getItem(STORAGE_PACIENTES_KEY);
+        if (rawAnt) {
+          const parsedAnt = JSON.parse(rawAnt);
+          if (Array.isArray(parsedAnt)) anteriores = parsedAnt;
+        }
+      } catch {}
+
+      const sanitizados = this.sanitizarPacientesParaStorage(pacientes);
+
+      try {
         localStorage.setItem(STORAGE_PACIENTES_KEY, JSON.stringify(sanitizados));
-        setTimeout(() => {
-          window.dispatchEvent(new Event('storage'));
-        }, 0);
       } catch (err) {
         console.warn('Alerta de cota excedida do localStorage. Aplicando limpeza dos anexos para manter sincronia:', err);
         try {
@@ -395,6 +402,34 @@ export class PacientesService {
           // Ignora se o localStorage do navegador estiver completamente lotado de outras chaves
         }
       }
+
+      // Sincroniza apenas pacientes adicionados, alterados ou removidos com a nuvem
+      try {
+        const mapaAnt = new Map<string, string>();
+        anteriores.forEach((p) => {
+          if (p?.id) mapaAnt.set(p.id, JSON.stringify(p));
+        });
+        const idsAtuais = new Set<string>();
+
+        sanitizados.forEach((p) => {
+          if (!p?.id) return;
+          idsAtuais.add(p.id);
+          if (mapaAnt.get(p.id) !== JSON.stringify(p)) {
+            CloudSyncService.salvarPacienteNuvem(p).catch(() => {});
+          }
+        });
+
+        anteriores.forEach((p) => {
+          if (p?.id && !idsAtuais.has(p.id)) {
+            CloudSyncService.removerPacienteNuvem(p.id).catch(() => {});
+          }
+        });
+      } catch {}
+
+      setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('pacientes_updated'));
+        window.dispatchEvent(new Event('storage'));
+      }, 0);
     }
   }
 
@@ -600,7 +635,6 @@ export class PacientesService {
 
     lista.unshift(pacienteCriado);
     this.persistirPacientes(lista);
-    CloudSyncService.salvarPacienteNuvem(pacienteCriado).catch(() => {});
 
     // Registra evento de auditoria
     const evento: EventoAuditoria = {
@@ -691,13 +725,6 @@ export class PacientesService {
 
     lista.unshift(...criados);
     this.persistirPacientes(lista);
-
-    // Sincronização em nuvem Firestore não-bloqueante em background
-    setTimeout(() => {
-      criados.forEach((p) => {
-        CloudSyncService.salvarPacienteNuvem(p).catch(() => {});
-      });
-    }, 100);
 
     // Evento único de auditoria do lote
     const eventoLote: EventoAuditoria = {
@@ -822,7 +849,6 @@ export class PacientesService {
     this.sincronizarAlteracoesPacienteGlobalmente(pacienteAnterior, pacienteAtualizado, camposAtualizados);
 
     this.persistirPacientes(lista);
-    CloudSyncService.salvarPacienteNuvem(pacienteAtualizado).catch(() => {});
 
     // Gera auditoria para cada campo relevante alterado
     const eventos: EventoAuditoria[] = [];
@@ -948,6 +974,14 @@ export class PacientesService {
 
           if (mudou) {
             localStorage.setItem('clinica_mefisa_autorizacoes_v2', JSON.stringify(autsAtualizadas));
+            autsAtualizadas.forEach((a: any) => {
+              if (
+                (a.pacienteId && a.pacienteId === pacId) ||
+                (a.pacienteNome && normalizarTexto(a.pacienteNome) === normNomeNovo)
+              ) {
+                CloudSyncService.salvarAutorizacaoNuvem(a).catch(() => {});
+              }
+            });
           }
         }
       }
@@ -955,9 +989,9 @@ export class PacientesService {
       console.warn('Erro ao sincronizar autorizações globalmente:', e);
     }
 
-    // 2. Atualiza registros de Guias de Faturamento em localStorage ('mefisa_guias_faturamento_v2')
+    // 2. Atualiza registros de Guias de Faturamento em localStorage ('clinica_mefisa_guias_faturamento_v2')
     try {
-      const rawGuias = localStorage.getItem('mefisa_guias_faturamento_v2');
+      const rawGuias = localStorage.getItem('clinica_mefisa_guias_faturamento_v2');
       if (rawGuias) {
         const guias = JSON.parse(rawGuias);
         if (Array.isArray(guias)) {
@@ -994,7 +1028,15 @@ export class PacientesService {
           });
 
           if (mudou) {
-            localStorage.setItem('mefisa_guias_faturamento_v2', JSON.stringify(guiasAtualizadas));
+            localStorage.setItem('clinica_mefisa_guias_faturamento_v2', JSON.stringify(guiasAtualizadas));
+            guiasAtualizadas.forEach((g: any) => {
+              if (
+                (g.pacienteId && g.pacienteId === pacId) ||
+                (g.pacienteNome && normalizarTexto(g.pacienteNome) === normNomeNovo)
+              ) {
+                CloudSyncService.salvarGuiaNuvem(g).catch(() => {});
+              }
+            });
           }
         }
       }
@@ -1101,9 +1143,6 @@ export class PacientesService {
     });
 
     this.persistirPacientes(paraManter);
-    idsParaDeletar.forEach((id) => {
-      CloudSyncService.removerPacienteNuvem(id).catch(() => {});
-    });
     return { deletadosCount };
   }
 
@@ -1174,7 +1213,6 @@ export class PacientesService {
 
     lista[indice] = paciente;
     this.persistirPacientes(lista);
-    CloudSyncService.salvarPacienteNuvem(paciente).catch(() => {});
 
     const evento: EventoAuditoria = {
       id: `aud-${Date.now()}-cart-${Math.random().toString(36).substring(2, 9)}`,

@@ -46,6 +46,18 @@ export const AuditoriaView: React.FC<AuditoriaViewProps> = ({ usuarioAtual }) =>
   const { showMonthInitials } = useTheme();
   const [logs, setLogs] = useState<EventoAuditoriaCompleto[]>(() => AuditoriaService.obterLogs());
 
+  React.useEffect(() => {
+    const recarregarLogs = () => {
+      setLogs(AuditoriaService.obterLogs());
+    };
+    window.addEventListener('configuracoes_updated', recarregarLogs);
+    window.addEventListener('cloud_sync_updated', recarregarLogs);
+    return () => {
+      window.removeEventListener('configuracoes_updated', recarregarLogs);
+      window.removeEventListener('cloud_sync_updated', recarregarLogs);
+    };
+  }, []);
+
   const padraoAuditoriaFiltros = {
     busca: '',
     filtroUsuario: 'TODOS',

@@ -52,6 +52,21 @@ export const UsuariosConfigView: React.FC<UsuariosConfigViewProps> = ({
   const isAdminActive = activeUsuario.papel === 'ADMINISTRADOR';
 
   useEffect(() => {
+    const recarregarUsuarios = () => {
+      const atualizados = carregarUsuariosIniciais();
+      setUsuarios((prev) =>
+        JSON.stringify(prev) === JSON.stringify(atualizados) ? prev : atualizados
+      );
+    };
+    window.addEventListener('usuarios_updated', recarregarUsuarios);
+    window.addEventListener('cloud_sync_updated', recarregarUsuarios);
+    return () => {
+      window.removeEventListener('usuarios_updated', recarregarUsuarios);
+      window.removeEventListener('cloud_sync_updated', recarregarUsuarios);
+    };
+  }, []);
+
+  useEffect(() => {
     salvarUsuariosStorage(usuarios);
   }, [usuarios]);
 

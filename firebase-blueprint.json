@@ -92,6 +92,16 @@
         "atualizadoEm": { "type": "string" }
       },
       "required": ["id"]
+    },
+    "ConsumedBackup": {
+      "title": "ConsumedBackup",
+      "description": "Registro de arquivos de backup já importados/inutilizados",
+      "type": "object",
+      "properties": {
+        "backupId": { "type": "string" },
+        "consumedAt": { "type": "string" }
+      },
+      "required": ["backupId", "consumedAt"]
     }
   },
   "firestore": {
@@ -118,6 +128,10 @@
     "/configuracoes/{configId}": {
       "schema": { "$ref": "entities/ConfiguracaoClinica" },
       "description": "Configurações gerais e regras da clínica"
+    },
+    "/consumed_backups/{backupId}": {
+      "schema": { "$ref": "entities/ConsumedBackup" },
+      "description": "Tokens de backups descartáveis já consumidos"
     }
   }
 }

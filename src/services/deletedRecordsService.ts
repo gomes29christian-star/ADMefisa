@@ -136,6 +136,16 @@ export const DeletedRecordsService = {
   salvarRegistrosDeletados: (registros: DeletedRecord[]) => {
     try {
       localStorage.setItem(STORAGE_KEY_DELETED, JSON.stringify(registros));
+      if (typeof window !== 'undefined') {
+        import('./cloudSyncService')
+          .then(({ CloudSyncService }) => {
+            CloudSyncService.salvarConfiguracaoNuvem('deleted_records', 'DELETED_RECORDS', registros).catch(() => {});
+          })
+          .catch(() => {});
+        setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('configuracoes_updated'));
+        }, 0);
+      }
     } catch (e) {
       console.error(e);
     }

@@ -7,6 +7,7 @@
  */
 
 import { FeriadoConfig, TipoFeriado } from '../types/clinic';
+import { CloudSyncService } from './cloudSyncService';
 
 const STORAGE_KEY_FERIADOS = 'mefisa_feriados_config_v1';
 
@@ -199,6 +200,10 @@ export class HolidayService {
     if (typeof window !== 'undefined' && window.localStorage) {
       try {
         localStorage.setItem(STORAGE_KEY_FERIADOS, JSON.stringify(feriados));
+        CloudSyncService.salvarConfiguracaoNuvem('feriados_config', 'FERIADOS_CONFIG', feriados).catch(() => {});
+        setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('configuracoes_updated'));
+        }, 0);
       } catch (e) {
         console.warn('Erro ao persistir feriados no localStorage:', e);
       }
@@ -239,6 +244,10 @@ export class HolidayService {
     this.memoriaFeriados = [...FERIADOS_INICIAIS];
     if (typeof window !== 'undefined' && window.localStorage) {
       localStorage.removeItem(STORAGE_KEY_FERIADOS);
+      CloudSyncService.salvarConfiguracaoNuvem('feriados_config', 'FERIADOS_CONFIG', FERIADOS_INICIAIS).catch(() => {});
+      setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('configuracoes_updated'));
+      }, 0);
     }
     return [...FERIADOS_INICIAIS];
   }

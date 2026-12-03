@@ -45,6 +45,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenAudit,
 }) => {
   const { getThemeStrokeStyle, showMonthInitials } = useTheme();
+  const [, setSyncTick] = React.useState(0);
+
+  React.useEffect(() => {
+    const handleSync = () => setSyncTick((t) => t + 1);
+    window.addEventListener('cloud_sync_updated', handleSync);
+    window.addEventListener('pacientes_updated', handleSync);
+    window.addEventListener('autorizacoes_updated', handleSync);
+    window.addEventListener('guias_updated', handleSync);
+    window.addEventListener('prestadores_updated', handleSync);
+    window.addEventListener('storage', handleSync);
+    return () => {
+      window.removeEventListener('cloud_sync_updated', handleSync);
+      window.removeEventListener('pacientes_updated', handleSync);
+      window.removeEventListener('autorizacoes_updated', handleSync);
+      window.removeEventListener('guias_updated', handleSync);
+      window.removeEventListener('prestadores_updated', handleSync);
+      window.removeEventListener('storage', handleSync);
+    };
+  }, []);
 
   const autorizacoesList = carregarAutorizacoesIniciais();
   const pacientesList = PacientesService.obterPacientes();

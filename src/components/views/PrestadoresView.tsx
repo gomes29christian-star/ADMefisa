@@ -24,8 +24,9 @@ import {
   Filter,
   LayoutGrid,
   List,
+  RefreshCw,
 } from 'lucide-react';
-import { MOCK_PRESTADORES, salvarPrestadoresStorage, deduplicarPrestadores, sanitizarPrestadorExternoCrm } from '../../data/mockClinicData';
+import { MOCK_PRESTADORES, obterPrestadoresStorage, salvarPrestadoresStorage, deduplicarPrestadores, sanitizarPrestadorExternoCrm, restaurarPrestadoresDosPacientes } from '../../data/mockClinicData';
 import { LISTA_CBOS_OPCOES, obterDescricaoCbo } from '../../data/cbosData';
 import { Prestador, Usuario } from '../../types/clinic';
 import { sanitizarCbo } from '../../services/businessRules';
@@ -57,8 +58,24 @@ interface PrestadoresViewProps {
 export const PrestadoresView: React.FC<PrestadoresViewProps> = ({ usuarioAtual }) => {
   const { getThemeStrokeStyle } = useTheme();
   const [prestadores, setPrestadores] = useState<Prestador[]>(() =>
-    deduplicarPrestadores(MOCK_PRESTADORES).map(sanitizarPrestadorExternoCrm)
+    deduplicarPrestadores(obterPrestadoresStorage()).map(sanitizarPrestadorExternoCrm)
   );
+
+  React.useEffect(() => {
+    const recarregarPrestadores = () => {
+      setPrestadores(deduplicarPrestadores(obterPrestadoresStorage()).map(sanitizarPrestadorExternoCrm));
+    };
+    window.addEventListener('prestadores_updated', recarregarPrestadores);
+    window.addEventListener('pacientes_updated', recarregarPrestadores);
+    window.addEventListener('cloud_sync_updated', recarregarPrestadores);
+    window.addEventListener('storage', recarregarPrestadores);
+    return () => {
+      window.removeEventListener('prestadores_updated', recarregarPrestadores);
+      window.removeEventListener('pacientes_updated', recarregarPrestadores);
+      window.removeEventListener('cloud_sync_updated', recarregarPrestadores);
+      window.removeEventListener('storage', recarregarPrestadores);
+    };
+  }, []);
 
   // Divisória de abas: 'mefisa' | 'prestadores' | 'importacao'
   const [abaAtiva, setAbaAtiva] = useState<'mefisa' | 'prestadores' | 'importacao'>('mefisa');
@@ -684,6 +701,29 @@ export const PrestadoresView: React.FC<PrestadoresViewProps> = ({ usuarioAtual }
 
         {abaAtiva !== 'importacao' && (
           <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => {
+                const res = restaurarPrestadoresDosPacientes();
+                const atualizados = deduplicarPrestadores(obterPrestadoresStorage()).map(sanitizarPrestadorExternoCrm);
+                setPrestadores(atualizados);
+                if (res.restauradosCount > 0) {
+                  setSucessoMsg(
+                    `Restauração concluída: ${res.novosMefisa} Doutor(es) Mefisa e ${res.novosPrestadores} Prestador(es) Externo(s) recuperados dos pacientes (Total: ${res.totalMefisa} Mefisa / ${res.totalPrestadores} Prestadores).`
+                  );
+                } else {
+                  setSucessoMsg(
+                    `Base sincronizada com os pacientes: ${res.totalMefisa} Doutor(es) Mefisa e ${res.totalPrestadores} Prestador(es) Externo(s) ativos.`
+                  );
+                }
+              }}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 text-xs font-bold transition-colors cursor-pointer"
+              title="Reconstruir e atualizar Doutores Mefisa e Prestadores a partir dos registros de pacientes sincronizados"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-[#002172] dark:text-blue-400" />
+              <span>Restaurar dos Pacientes</span>
+            </button>
+
             <button
               onClick={() => {
                 setAbaAtiva('importacao');

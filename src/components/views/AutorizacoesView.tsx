@@ -29,7 +29,7 @@ import {
 } from 'lucide-react';
 import { AutorizacaoV2, StatusAutorizacao, HistoricoStatusAutorizacao } from '../../types/autorizacao';
 import { carregarAutorizacoesIniciais, salvarAutorizacoesStorage, calcularDiasCorridos, registrarAuditoriaAutorizacao } from '../../services/autorizacoesService';
-import { MOCK_PACIENTES, MOCK_PRESTADORES, MOCK_CONVENIOS } from '../../data/mockClinicData';
+import { MOCK_PACIENTES, MOCK_PRESTADORES, MOCK_CONVENIOS, obterPrestadoresStorage } from '../../data/mockClinicData';
 import { DiaSemanaIndice, Prestador, Usuario } from '../../types/clinic';
 import { formatarDataBr, calcularAlinhamentoProximaAutorizacao, sanitizarCbo, contarOcorrenciasDiasNoMes, contarOcorrenciasDiasRestantesNoMes, calcularDatasSessoesAlinhadas } from '../../services/businessRules';
 import { useTheme } from '../../context/ThemeContext';
@@ -113,6 +113,7 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
     window.addEventListener('autorizacoes_updated', handleStorage as EventListener);
     window.addEventListener('pacientes_updated', handleStorage as EventListener);
     window.addEventListener('paciente_dados_globalmente_atualizados', handleStorage as EventListener);
+    window.addEventListener('cloud_sync_updated', handleStorage as EventListener);
     // Recarregar sempre que montar ou focar a aba
     setAutorizacoes(carregarAutorizacoesIniciais());
     return () => {
@@ -120,6 +121,7 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
       window.removeEventListener('autorizacoes_updated', handleStorage as EventListener);
       window.removeEventListener('pacientes_updated', handleStorage as EventListener);
       window.removeEventListener('paciente_dados_globalmente_atualizados', handleStorage as EventListener);
+      window.removeEventListener('cloud_sync_updated', handleStorage as EventListener);
     };
   }, []);
 
@@ -389,8 +391,21 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
   const [pesquisaProcedimento, setPesquisaProcedimento] = useState('Psicologia ABA');
   const [procedimentoDropdownAberto, setProcedimentoDropdownAberto] = useState(false);
   const [mostrarTodosProcedimentos, setMostrarTodosProcedimentos] = useState(false);
-  const [novoPrestador, setNovoPrestador] = useState(MOCK_PRESTADORES[0]?.nome || 'Dra. Ana Beatriz');
-  const [pesquisaPrestador, setPesquisaPrestador] = useState(MOCK_PRESTADORES[0]?.nome || 'Dra. Ana Beatriz');
+  const [prestadoresLista, setPrestadoresLista] = useState<Prestador[]>(() => obterPrestadoresStorage());
+  useEffect(() => {
+    const syncPrest = () => setPrestadoresLista(obterPrestadoresStorage());
+    window.addEventListener('prestadores_updated', syncPrest);
+    window.addEventListener('cloud_sync_updated', syncPrest);
+    window.addEventListener('storage', syncPrest);
+    return () => {
+      window.removeEventListener('prestadores_updated', syncPrest);
+      window.removeEventListener('cloud_sync_updated', syncPrest);
+      window.removeEventListener('storage', syncPrest);
+    };
+  }, []);
+
+  const [novoPrestador, setNovoPrestador] = useState(prestadoresLista[0]?.nome || MOCK_PRESTADORES[0]?.nome || 'Dra. Ana Beatriz');
+  const [pesquisaPrestador, setPesquisaPrestador] = useState(prestadoresLista[0]?.nome || MOCK_PRESTADORES[0]?.nome || 'Dra. Ana Beatriz');
   const [prestadorDropdownAberto, setPrestadorDropdownAberto] = useState(false);
   const [novoSessoesPorSemana, setNovoSessoesPorSemana] = useState(2);
   const [modoCiclo, setModoCiclo] = useState<'MES_INTEIRO' | 'RESTANTE'>('MES_INTEIRO');
@@ -813,8 +828,8 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
 
   // Lista de Prestadores e Filtragem Inteligente
   const listaPrestadoresFiltrados = useMemo(() => {
-    if (!pesquisaPrestador.trim()) return MOCK_PRESTADORES;
-    return MOCK_PRESTADORES.filter((p) => {
+    if (!pesquisaPrestador.trim()) return prestadoresLista;
+    return prestadoresLista.filter((p) => {
       const textoCompleto = [
         p.nome,
         p.cpf,
@@ -833,17 +848,17 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
 
       return matchTextFilter(textoCompleto, pesquisaPrestador);
     });
-  }, [pesquisaPrestador]);
+  }, [pesquisaPrestador, prestadoresLista]);
 
   const prestadorSelecionadoObj = useMemo(() => {
     return (
-      MOCK_PRESTADORES.find(
+      prestadoresLista.find(
         (p) =>
           p.nome.toLowerCase() === novoPrestador.toLowerCase() ||
           p.id === novoPrestador
       ) || null
     );
-  }, [novoPrestador]);
+  }, [novoPrestador, prestadoresLista]);
 
   const handleSelecionarPrestador = (pres: Prestador) => {
     setNovoPrestador(pres.nome);
@@ -1126,7 +1141,7 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
     const cart = pacienteObj ? (pacienteObj.carteirinhaAtual || pacienteObj.carteirinha || '00000000') : '00000000';
     const pacId = pacienteObj ? pacienteObj.id : (novoPacienteId || `pac-avulso-${Date.now()}`);
 
-    const prestadorObj = MOCK_PRESTADORES.find(
+    const prestadorObj = prestadoresLista.find(
       (p) => p.nome.toLowerCase() === novoPrestador.toLowerCase() || p.id === novoPrestador
     );
 

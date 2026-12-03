@@ -88,22 +88,41 @@ function MainApp() {
 
   // Sincronização em Nuvem em Tempo Real (Firebase Firestore)
   React.useEffect(() => {
-    // Garante que o histórico de ações inicial fique zerado e novo em folha
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         if (!localStorage.getItem('mefisa_auditoria_reset_v3')) {
-          localStorage.setItem('mefisa_auditoria_geral_v2', JSON.stringify([]));
-          localStorage.setItem('mefisa_auditoria_pacientes_v1', JSON.stringify([]));
+          if (!localStorage.getItem('mefisa_auditoria_geral_v2')) {
+            localStorage.setItem('mefisa_auditoria_geral_v2', JSON.stringify([]));
+          }
+          if (!localStorage.getItem('mefisa_auditoria_pacientes_v1')) {
+            localStorage.setItem('mefisa_auditoria_pacientes_v1', JSON.stringify([]));
+          }
           localStorage.setItem('mefisa_auditoria_reset_v3', 'true');
         }
       }
     } catch {}
 
-    CloudSyncService.initRealtimeSync();
-    const unsubscribe = CloudSyncService.subscribe(() => {
+    const atualizarDadosGlobaisApp = () => {
+      const usuariosAtualizados = carregarUsuariosIniciais();
+      setAllUsers(usuariosAtualizados);
+      setActiveUsuario((prev) => {
+        const encontrado = usuariosAtualizados.find((u) => u.id === prev.id);
+        return encontrado || prev;
+      });
       setAutorizacoesApp(carregarAutorizacoesIniciais());
-    });
-    return () => unsubscribe();
+    };
+
+    CloudSyncService.initRealtimeSync();
+    const unsubscribe = CloudSyncService.subscribe(atualizarDadosGlobaisApp);
+    window.addEventListener('usuarios_updated', atualizarDadosGlobaisApp);
+    window.addEventListener('autorizacoes_updated', atualizarDadosGlobaisApp);
+    window.addEventListener('cloud_sync_updated', atualizarDadosGlobaisApp);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('usuarios_updated', atualizarDadosGlobaisApp);
+      window.removeEventListener('autorizacoes_updated', atualizarDadosGlobaisApp);
+      window.removeEventListener('cloud_sync_updated', atualizarDadosGlobaisApp);
+    };
   }, []);
 
   // Lembrete Diário de Backup do Site — Exclusivo para Administradores (ADMs)

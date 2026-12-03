@@ -11,63 +11,103 @@ service cloud.firestore {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function isValidPaciente(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.nome is string && data.nome.size() > 0 && data.nome.size() <= 200;
+    }
+
+    function isValidPrestador(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.nome is string && data.nome.size() > 0 && data.nome.size() <= 200;
+    }
+
+    function isValidAutorizacao(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.pacienteNome is string && data.pacienteNome.size() <= 200;
+    }
+
+    function isValidGuia(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && (!('numeroGuia' in data) || (data.numeroGuia is string && data.numeroGuia.size() <= 128));
+    }
+
+    function isValidUsuario(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.nome is string && data.nome.size() > 0 && data.nome.size() <= 200;
+    }
+
+    function isValidConfiguracao(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128;
+    }
+
+    function isValidConsumedBackup(data) {
+      return data.backupId is string && data.backupId.size() > 0 && data.backupId.size() <= 128
+        && data.consumedAt is string && data.consumedAt.size() <= 64;
+    }
+
     // Coleção: Pacientes
     match /pacientes/{pacienteId} {
-      allow read: if isValidId(pacienteId);
-      allow create, update: if isValidId(pacienteId)
-        && request.resource.data.id is string
-        && request.resource.data.nome is string
-        && request.resource.data.nome.size() > 0
-        && request.resource.data.nome.size() <= 200;
+      allow get: if isValidId(pacienteId);
+      allow list: if request.time != null;
+      allow create, update: if isValidId(pacienteId) && isValidPaciente(incoming());
       allow delete: if isValidId(pacienteId);
     }
 
     // Coleção: Prestadores (Médicos e Terapeutas)
     match /prestadores/{prestadorId} {
-      allow read: if isValidId(prestadorId);
-      allow create, update: if isValidId(prestadorId)
-        && request.resource.data.id is string
-        && request.resource.data.nome is string
-        && request.resource.data.nome.size() > 0;
+      allow get: if isValidId(prestadorId);
+      allow list: if request.time != null;
+      allow create, update: if isValidId(prestadorId) && isValidPrestador(incoming());
       allow delete: if isValidId(prestadorId);
     }
 
     // Coleção: Autorizações
     match /autorizacoes/{autorizacaoId} {
-      allow read: if isValidId(autorizacaoId);
-      allow create, update: if isValidId(autorizacaoId)
-        && request.resource.data.id is string
-        && request.resource.data.pacienteNome is string;
+      allow get: if isValidId(autorizacaoId);
+      allow list: if request.time != null;
+      allow create, update: if isValidId(autorizacaoId) && isValidAutorizacao(incoming());
       allow delete: if isValidId(autorizacaoId);
     }
 
     // Coleção: Guias
     match /guias/{guiaId} {
-      allow read: if isValidId(guiaId);
-      allow create, update: if isValidId(guiaId)
-        && request.resource.data.id is string;
+      allow get: if isValidId(guiaId);
+      allow list: if request.time != null;
+      allow create, update: if isValidId(guiaId) && isValidGuia(incoming());
       allow delete: if isValidId(guiaId);
     }
 
     // Coleção: Usuários
     match /usuarios/{usuarioId} {
-      allow read: if isValidId(usuarioId);
-      allow create, update: if isValidId(usuarioId)
-        && request.resource.data.id is string
-        && request.resource.data.nome is string;
+      allow get: if isValidId(usuarioId);
+      allow list: if request.time != null;
+      allow create, update: if isValidId(usuarioId) && isValidUsuario(incoming());
       allow delete: if isValidId(usuarioId);
     }
 
     // Coleção: Configurações Gerais
     match /configuracoes/{configId} {
-      allow read: if isValidId(configId);
-      allow create, update: if isValidId(configId);
+      allow get: if isValidId(configId);
+      allow list: if request.time != null;
+      allow create, update: if isValidId(configId) && isValidConfiguracao(incoming());
       allow delete: if isValidId(configId);
     }
 
-    // Conexão de teste
+    // Coleção: Backups Consumidos (Uso único)
+    match /consumed_backups/{backupId} {
+      allow get: if isValidId(backupId);
+      allow list: if request.time != null;
+      allow create, update: if isValidId(backupId) && isValidConsumedBackup(incoming());
+      allow delete: if false;
+    }
+
+    // Conexão de teste (somente leitura do documento de conexão)
     match /test/{docId} {
-      allow read, write: if true;
+      allow get: if docId == 'connection';
     }
   }
 }

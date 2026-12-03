@@ -264,10 +264,12 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
     window.addEventListener('storage', handleRecarregar);
     window.addEventListener('pacientes_updated', handleRecarregar as EventListener);
     window.addEventListener('paciente_dados_globalmente_atualizados', handleRecarregar as EventListener);
+    window.addEventListener('cloud_sync_updated', handleRecarregar as EventListener);
     return () => {
       window.removeEventListener('storage', handleRecarregar);
       window.removeEventListener('pacientes_updated', handleRecarregar as EventListener);
       window.removeEventListener('paciente_dados_globalmente_atualizados', handleRecarregar as EventListener);
+      window.removeEventListener('cloud_sync_updated', handleRecarregar as EventListener);
     };
   }, []);
 
