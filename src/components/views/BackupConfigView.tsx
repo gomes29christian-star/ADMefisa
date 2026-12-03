@@ -29,6 +29,7 @@ export const BackupConfigView: React.FC<BackupConfigViewProps> = ({ activeUsuari
   const [feedback, setFeedback] = useState<{ tipo: 'sucesso' | 'erro'; texto: string } | null>(null);
   const [modoManual, setModoManual] = useState(false);
   const [sincronizandoNuvem, setSincronizandoNuvem] = useState(false);
+  const [importando, setImportando] = useState(false);
   const [quantidadeMultiplos, setQuantidadeMultiplos] = useState<number>(3);
   const [gerandoMultiplos, setGerandoMultiplos] = useState(false);
   const [progressoMultiplos, setProgressoMultiplos] = useState<{ atual: number; total: number } | null>(null);
@@ -124,21 +125,35 @@ export const BackupConfigView: React.FC<BackupConfigViewProps> = ({ activeUsuari
     e.target.value = '';
     if (!file) return;
 
+    setImportando(true);
+    setFeedback(null);
     const reader = new FileReader();
     reader.onload = async (event) => {
-      const content = event.target?.result as string;
-      const res = BackupSyncService.restaurarBackup(content);
-      if (res.sucesso) {
-        setFeedback({ tipo: 'sucesso', texto: res.mensagem });
-        try {
-          await CloudSyncService.sincronizarTudoLocalParaNuvem();
-        } catch {}
-        setTimeout(() => {
-          window.location.reload();
-        }, 1200);
-      } else {
-        setFeedback({ tipo: 'erro', texto: res.mensagem });
+      try {
+        const content = event.target?.result as string;
+        const res = BackupSyncService.restaurarBackup(content, { skipCloudPush: true });
+        if (res.sucesso) {
+          setResumo(BackupSyncService.obterResumoLocal());
+          setFeedback({ tipo: 'sucesso', texto: res.mensagem });
+          try {
+            await Promise.race([
+              CloudSyncService.sincronizarTudoLocalParaNuvem(),
+              new Promise((resolve) => setTimeout(resolve, 4000)),
+            ]);
+          } catch {}
+          setTimeout(() => {
+            window.location.reload();
+          }, 900);
+        } else {
+          setFeedback({ tipo: 'erro', texto: res.mensagem });
+        }
+      } finally {
+        setImportando(false);
       }
+    };
+    reader.onerror = () => {
+      setImportando(false);
+      setFeedback({ tipo: 'erro', texto: 'Não foi possível ler o arquivo .json selecionado.' });
     };
     reader.readAsText(file);
   };
@@ -149,17 +164,27 @@ export const BackupConfigView: React.FC<BackupConfigViewProps> = ({ activeUsuari
       return;
     }
 
-    const res = BackupSyncService.restaurarBackup(importTexto.trim());
-    if (res.sucesso) {
-      setFeedback({ tipo: 'sucesso', texto: res.mensagem });
-      try {
-        await CloudSyncService.sincronizarTudoLocalParaNuvem();
-      } catch {}
-      setTimeout(() => {
-        window.location.reload();
-      }, 1200);
-    } else {
-      setFeedback({ tipo: 'erro', texto: res.mensagem });
+    setImportando(true);
+    setFeedback(null);
+    try {
+      const res = BackupSyncService.restaurarBackup(importTexto.trim(), { skipCloudPush: true });
+      if (res.sucesso) {
+        setResumo(BackupSyncService.obterResumoLocal());
+        setFeedback({ tipo: 'sucesso', texto: res.mensagem });
+        try {
+          await Promise.race([
+            CloudSyncService.sincronizarTudoLocalParaNuvem(),
+            new Promise((resolve) => setTimeout(resolve, 4000)),
+          ]);
+        } catch {}
+        setTimeout(() => {
+          window.location.reload();
+        }, 900);
+      } else {
+        setFeedback({ tipo: 'erro', texto: res.mensagem });
+      }
+    } finally {
+      setImportando(false);
     }
   };
 
@@ -398,17 +423,19 @@ export const BackupConfigView: React.FC<BackupConfigViewProps> = ({ activeUsuari
 
             <button
               type="button"
+              disabled={importando}
               onClick={() => fileInputRef.current?.click()}
-              className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
+              className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer disabled:opacity-60"
             >
               <Upload className="w-4 h-4" />
-              <span>Carregar Arquivo .json</span>
+              <span>{importando ? 'Importando Backup...' : 'Carregar Arquivo .json'}</span>
             </button>
 
             <button
               type="button"
+              disabled={importando}
               onClick={() => setModoManual(!modoManual)}
-              className="w-full py-3 px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/60 dark:hover:bg-slate-700 font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              className="w-full py-3 px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/60 dark:hover:bg-slate-700 font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
             >
               <span>{modoManual ? 'Fechar Modo Texto' : 'Colar Dados Manualmente (Texto)'}</span>
             </button>
@@ -431,11 +458,12 @@ export const BackupConfigView: React.FC<BackupConfigViewProps> = ({ activeUsuari
           />
           <button
             type="button"
+            disabled={importando}
             onClick={handleRestaurarTexto}
-            className="py-2.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-2 cursor-pointer shadow-xs"
+            className="py-2.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-2 cursor-pointer shadow-xs disabled:opacity-60"
           >
             <Check className="w-4 h-4" />
-            <span>Restaurar e Carregar Dados Imediatamente</span>
+            <span>{importando ? 'Restaurando...' : 'Restaurar e Carregar Dados Imediatamente'}</span>
           </button>
         </div>
       )}

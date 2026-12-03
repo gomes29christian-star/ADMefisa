@@ -909,65 +909,77 @@ class CloudSyncManager {
   }
 
   /**
-   * Envia todos os dados atuais do LocalStorage para o Firestore (ex: após restaurar um backup .json)
+   * Envia todos os dados atuais do LocalStorage para o Firestore em lotes paralelos (ex: após restaurar um backup .json)
    */
   public async sincronizarTudoLocalParaNuvem(): Promise<void> {
     if (this.isQuotaExceeded() || typeof window === 'undefined') return;
+    const CHUNK_SIZE = 25;
+    const runInChunks = async <T>(items: T[], worker: (item: T) => Promise<void>) => {
+      for (let i = 0; i < items.length; i += CHUNK_SIZE) {
+        if (this.isQuotaExceeded()) break;
+        const batch = items.slice(i, i + CHUNK_SIZE);
+        await Promise.all(batch.map((item) => worker(item).catch(() => {})));
+      }
+    };
+
     try {
       const localPacRaw = localStorage.getItem('mefisa_pacientes_v2');
       if (localPacRaw) {
         const pacientes: Paciente[] = JSON.parse(localPacRaw);
-        for (const p of pacientes) {
-          if (this.isQuotaExceeded()) break;
-          if (p?.id && p?.nome) await this.salvarPacienteNuvem(p);
-        }
+        await runInChunks(
+          pacientes.filter((p) => Boolean(p?.id && p?.nome)),
+          (p) => this.salvarPacienteNuvem(p)
+        );
       }
 
       const localPrestRaw = localStorage.getItem('clinica_mefisa_prestadores_v2');
       if (localPrestRaw) {
         const prestadores: Prestador[] = JSON.parse(localPrestRaw);
-        for (const pr of prestadores) {
-          if (this.isQuotaExceeded()) break;
-          if (pr?.id && pr?.nome) await this.salvarPrestadorNuvem(pr);
-        }
+        await runInChunks(
+          prestadores.filter((pr) => Boolean(pr?.id && pr?.nome)),
+          (pr) => this.salvarPrestadorNuvem(pr)
+        );
       }
 
       const localAutRaw = localStorage.getItem('clinica_mefisa_autorizacoes_v2');
       if (localAutRaw) {
         const autorizacoes: AutorizacaoV2[] = JSON.parse(localAutRaw);
-        for (const a of autorizacoes) {
-          if (this.isQuotaExceeded()) break;
-          if (a?.id) await this.salvarAutorizacaoNuvem(a);
-        }
+        await runInChunks(
+          autorizacoes.filter((a) => Boolean(a?.id)),
+          (a) => this.salvarAutorizacaoNuvem(a)
+        );
       }
 
       const localGuiasRaw = localStorage.getItem('clinica_mefisa_guias_faturamento_v2');
       if (localGuiasRaw) {
         const guias: GuiaDigitacao[] = JSON.parse(localGuiasRaw);
-        for (const g of guias) {
-          if (this.isQuotaExceeded()) break;
-          if (g?.id) await this.salvarGuiaNuvem(g);
-        }
+        await runInChunks(
+          guias.filter((g) => Boolean(g?.id)),
+          (g) => this.salvarGuiaNuvem(g)
+        );
       }
 
       const localUsrRaw = localStorage.getItem('clinica_mefisa_usuarios_custom_v1');
       if (localUsrRaw) {
         const usuarios: any[] = JSON.parse(localUsrRaw);
-        for (const u of usuarios) {
-          if (this.isQuotaExceeded()) break;
-          if (u?.id && u?.nome) await this.salvarUsuarioNuvem(u);
-        }
+        await runInChunks(
+          usuarios.filter((u) => Boolean(u?.id && u?.nome)),
+          (u) => this.salvarUsuarioNuvem(u)
+        );
       }
 
-      for (const [cfgId, meta] of Object.entries(CONFIG_STORAGE_MAP)) {
-        if (this.isQuotaExceeded()) break;
-        const raw = localStorage.getItem(meta.storageKey);
-        if (raw) {
-          try {
-            await this.salvarConfiguracaoNuvem(cfgId, meta.tipo, JSON.parse(raw));
-          } catch {}
-        }
-      }
+      const configEntries = Object.entries(CONFIG_STORAGE_MAP);
+      await Promise.all(
+        configEntries.map(async ([cfgId, meta]) => {
+          if (this.isQuotaExceeded()) return;
+          const raw = localStorage.getItem(meta.storageKey);
+          if (raw) {
+            try {
+              await this.salvarConfiguracaoNuvem(cfgId, meta.tipo, JSON.parse(raw));
+            } catch {}
+          }
+        })
+      );
     } catch (err: any) {
       this.handleFirestoreError(err, OperationType.WRITE, 'sincronizarTudoLocalParaNuvem');
     }

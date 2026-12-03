@@ -303,7 +303,10 @@ export const BackupSyncService = {
   /**
    * Restaura o backup criptografado para o localStorage e INUTILIZA o arquivo para reuso futuro
    */
-  restaurarBackup(jsonStrOuObjeto: string | ClinicBackupContainer | ClinicBackupPayload): { sucesso: boolean; mensagem: string } {
+  restaurarBackup(
+    jsonStrOuObjeto: string | ClinicBackupContainer | ClinicBackupPayload,
+    options?: { skipCloudPush?: boolean }
+  ): { sucesso: boolean; mensagem: string } {
     if (typeof window === 'undefined' || !window.localStorage) {
       return { sucesso: false, mensagem: 'LocalStorage indisponível.' };
     }
@@ -380,7 +383,7 @@ export const BackupSyncService = {
         }
       }
 
-      // Aplicar restauração dos dados no localStorage
+      // Aplicar restauração dos dados no localStorage (priorizando dados essenciais primeiro)
       const chaves = Object.keys(payloadDescriptografado.dadosStorage);
       if (chaves.length === 0) {
         return { sucesso: false, mensagem: 'O backup informado está vazio.' };
@@ -394,8 +397,17 @@ export const BackupSyncService = {
       } catch {}
 
       const consumidosLocaisAntes = this.obterBackupsConsumidos();
+      const chavesAuditNaoEssenciais = new Set([
+        'mefisa_auditoria_geral_v2',
+        'mefisa_auditoria_pacientes_v1',
+        'clinica_mefisa_deleted_records_v1',
+      ]);
+      const chavesOrdenadas = [
+        ...chaves.filter((c) => !chavesAuditNaoEssenciais.has(c)),
+        ...chaves.filter((c) => chavesAuditNaoEssenciais.has(c)),
+      ];
 
-      chaves.forEach((chave) => {
+      chavesOrdenadas.forEach((chave) => {
         const valor = payloadDescriptografado!.dadosStorage[chave];
         if (typeof valor !== 'string') return;
 
@@ -416,7 +428,13 @@ export const BackupSyncService = {
           } catch {}
         }
 
-        localStorage.setItem(chave, valor);
+        try {
+          localStorage.setItem(chave, valor);
+        } catch (storageErr) {
+          if (!chavesAuditNaoEssenciais.has(chave)) {
+            throw storageErr;
+          }
+        }
       });
 
       // Registrar o token de backup como CONSUMIDO/INUTILIZADO
@@ -425,7 +443,9 @@ export const BackupSyncService = {
       }
 
       // Sincronizar os dados restaurados para a nuvem Firestore e notificar todas as telas
-      CloudSyncService.sincronizarTudoLocalParaNuvem().catch(() => {});
+      if (!options?.skipCloudPush) {
+        CloudSyncService.sincronizarTudoLocalParaNuvem().catch(() => {});
+      }
       try {
         window.dispatchEvent(new CustomEvent('cloud_sync_updated'));
         window.dispatchEvent(new Event('storage'));
