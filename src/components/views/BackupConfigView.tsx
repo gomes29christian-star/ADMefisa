@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Sparkles,
   RefreshCw,
+  Layers,
 } from 'lucide-react';
 import { BackupSyncService } from '../../services/backupSyncService';
 import { CloudSyncService } from '../../services/cloudSyncService';
@@ -21,6 +22,9 @@ export const BackupConfigView: React.FC = () => {
   const [feedback, setFeedback] = useState<{ tipo: 'sucesso' | 'erro'; texto: string } | null>(null);
   const [modoManual, setModoManual] = useState(false);
   const [sincronizandoNuvem, setSincronizandoNuvem] = useState(false);
+  const [quantidadeMultiplos, setQuantidadeMultiplos] = useState<number>(3);
+  const [gerandoMultiplos, setGerandoMultiplos] = useState(false);
+  const [progressoMultiplos, setProgressoMultiplos] = useState<{ atual: number; total: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   React.useEffect(() => {
@@ -35,10 +39,43 @@ export const BackupConfigView: React.FC = () => {
   const handleDownload = () => {
     try {
       BackupSyncService.baixarArquivoBackup();
+      const agora = new Date();
+      const hojeBr = `${String(agora.getDate()).padStart(2, '0')}/${String(agora.getMonth() + 1).padStart(2, '0')}/${agora.getFullYear()}`;
+      try {
+        localStorage.setItem('mefisa_data_ultimo_backup', hojeBr);
+      } catch {}
       setFeedback({ tipo: 'sucesso', texto: 'Arquivo de backup completo baixado com sucesso!' });
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       setFeedback({ tipo: 'erro', texto: `Erro ao gerar download: ${msg}` });
+    }
+  };
+
+  const handleDownloadMultiplos = async () => {
+    const qtd = Math.max(2, Math.min(20, Math.floor(Number(quantidadeMultiplos) || 2)));
+    setQuantidadeMultiplos(qtd);
+    setGerandoMultiplos(true);
+    setProgressoMultiplos({ atual: 0, total: qtd });
+    setFeedback(null);
+    try {
+      await BackupSyncService.baixarMultiplosArquivosBackup(qtd, (atual, total) => {
+        setProgressoMultiplos({ atual, total });
+      });
+      const agora = new Date();
+      const hojeBr = `${String(agora.getDate()).padStart(2, '0')}/${String(agora.getMonth() + 1).padStart(2, '0')}/${agora.getFullYear()}`;
+      try {
+        localStorage.setItem('mefisa_data_ultimo_backup', hojeBr);
+      } catch {}
+      setFeedback({
+        tipo: 'sucesso',
+        texto: `${qtd} arquivos de backup independentes (uso único) gerados e baixados com sucesso! Cada arquivo tem uma chave própria e pode ser usado separadamente.`,
+      });
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setFeedback({ tipo: 'erro', texto: `Erro ao gerar backups em lote: ${msg}` });
+    } finally {
+      setGerandoMultiplos(false);
+      setProgressoMultiplos(null);
     }
   };
 
@@ -244,6 +281,67 @@ export const BackupConfigView: React.FC = () => {
               <Download className="w-4 h-4" />
               <span>Baixar Arquivo Completo (.json)</span>
             </button>
+
+            <div className="p-3.5 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-800/80 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-blue-900 dark:text-blue-200 flex items-center gap-1.5">
+                  <Layers className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                  <span>Gerar Vários Backups de Uma Vez</span>
+                </span>
+                <span className="text-[10px] font-semibold text-blue-700 dark:text-blue-300">
+                  Uso único por arquivo
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[2, 3, 5, 10].map((qtdPreset) => (
+                  <button
+                    key={qtdPreset}
+                    type="button"
+                    disabled={gerandoMultiplos}
+                    onClick={() => setQuantidadeMultiplos(qtdPreset)}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer border ${
+                      quantidadeMultiplos === qtdPreset
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-blue-50 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {qtdPreset}x
+                  </button>
+                ))}
+                <div className="flex items-center gap-1.5 ml-auto">
+                  <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    Qtd:
+                  </label>
+                  <input
+                    type="number"
+                    min={2}
+                    max={20}
+                    disabled={gerandoMultiplos}
+                    value={quantidadeMultiplos}
+                    onChange={(e) => {
+                      const val = parseInt(e.target.value, 10);
+                      setQuantidadeMultiplos(Number.isNaN(val) ? 2 : Math.max(1, Math.min(20, val)));
+                    }}
+                    className="w-16 px-2 py-1 text-xs font-bold text-center rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={gerandoMultiplos}
+                onClick={handleDownloadMultiplos}
+                className="w-full py-2.5 px-4 rounded-xl bg-[#002172] hover:bg-[#001752] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <Layers className="w-4 h-4 text-[#91CA0C]" />
+                <span>
+                  {gerandoMultiplos && progressoMultiplos
+                    ? `Gerando backup ${progressoMultiplos.atual} de ${progressoMultiplos.total}...`
+                    : `Baixar ${Math.max(2, Math.min(20, quantidadeMultiplos))} Backups (.json)`}
+                </span>
+              </button>
+            </div>
 
             <button
               type="button"

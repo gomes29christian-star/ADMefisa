@@ -145,7 +145,7 @@ export const BackupSyncService = {
   /**
    * Coleta todos os dados do localStorage e gera o pacote de exportação CRIPTOGRAFADO e com TOKEN ÚNICO
    */
-  gerarBackup(): ClinicBackupContainer {
+  gerarBackup(indiceSequencia?: number): ClinicBackupContainer {
     if (typeof window === 'undefined' || !window.localStorage) {
       throw new Error('Ambiente de navegador não disponível para leitura de dados.');
     }
@@ -174,7 +174,9 @@ export const BackupSyncService = {
     const resumo = this.obterResumoLocal();
     const hoje = new Date();
     const dataFormatada = `${String(hoje.getDate()).padStart(2, '0')}/${String(hoje.getMonth() + 1).padStart(2, '0')}/${hoje.getFullYear()}`;
-    const backupId = `admefisa-bkp-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+    const seqPart = typeof indiceSequencia === 'number' ? `-s${indiceSequencia}` : '';
+    const entropia = `${Math.random().toString(36).substring(2, 8)}${Math.random().toString(36).substring(2, 6)}`;
+    const backupId = `admefisa-bkp-${Date.now()}${seqPart}-${entropia}`;
 
     const rawPayload: ClinicBackupPayload = {
       versao: '2.0.0',
@@ -208,22 +210,68 @@ export const BackupSyncService = {
   },
 
   /**
+   * Gera N pacotes de backup criptografados independentes, cada um com seu próprio token de uso único
+   */
+  gerarMultiplosBackups(quantidade: number): ClinicBackupContainer[] {
+    const total = Math.max(1, Math.min(20, Math.floor(Number(quantidade) || 1)));
+    const containers: ClinicBackupContainer[] = [];
+    const idsUsados = new Set<string>();
+
+    for (let i = 1; i <= total; i++) {
+      let container = this.gerarBackup(i);
+      while (idsUsados.has(container.backupId)) {
+        container = this.gerarBackup(i);
+      }
+      idsUsados.add(container.backupId);
+      containers.push(container);
+    }
+
+    return containers;
+  },
+
+  /**
    * Faz o download automático de um arquivo .json criptografado de uso único
    */
-  baixarArquivoBackup(): void {
-    const container = this.gerarBackup();
+  baixarArquivoBackup(containerPersonalizado?: ClinicBackupContainer, sufixoArquivo?: string): void {
+    const container = containerPersonalizado || this.gerarBackup();
     const jsonStr = JSON.stringify(container, null, 2);
     const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     const hoje = new Date();
     const dataArquivo = `${String(hoje.getDate()).padStart(2, '0')}-${String(hoje.getMonth() + 1).padStart(2, '0')}-${hoje.getFullYear()}`;
+    const sufixo = sufixoArquivo ? `_${sufixoArquivo}` : '';
     link.href = url;
-    link.download = `backup_admefisa_criptografado_${dataArquivo}.json`;
+    link.download = `backup_admefisa_criptografado_${dataArquivo}${sufixo}.json`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
+
+  /**
+   * Gera e baixa vários arquivos de backup (.json) de uso único em sequência com pequeno intervalo
+   * para evitar bloqueio de múltiplos downloads pelo navegador.
+   */
+  async baixarMultiplosArquivosBackup(
+    quantidade: number,
+    onProgresso?: (atual: number, total: number) => void
+  ): Promise<ClinicBackupContainer[]> {
+    const containers = this.gerarMultiplosBackups(quantidade);
+    const total = containers.length;
+    const padLen = String(total).length < 2 ? 2 : String(total).length;
+
+    for (let i = 0; i < total; i++) {
+      const atualStr = String(i + 1).padStart(padLen, '0');
+      const totalStr = String(total).padStart(padLen, '0');
+      this.baixarArquivoBackup(containers[i], `${atualStr}-de-${totalStr}`);
+      if (onProgresso) onProgresso(i + 1, total);
+      if (i < total - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    }
+
+    return containers;
   },
 
   /**

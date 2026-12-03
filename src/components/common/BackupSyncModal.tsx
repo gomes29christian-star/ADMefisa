@@ -11,6 +11,7 @@ import {
   X,
   Database,
   ArrowRight,
+  Layers,
 } from 'lucide-react';
 import { BackupSyncService } from '../../services/backupSyncService';
 import { CloudSyncService } from '../../services/cloudSyncService';
@@ -32,6 +33,9 @@ export const BackupSyncModal: React.FC<BackupSyncModalProps> = ({
   const [feedback, setFeedback] = useState<{ tipo: 'sucesso' | 'erro'; texto: string } | null>(null);
   const [modoManual, setModoManual] = useState(false);
   const [sincronizandoNuvem, setSincronizandoNuvem] = useState(false);
+  const [quantidadeMultiplos, setQuantidadeMultiplos] = useState<number>(3);
+  const [gerandoMultiplos, setGerandoMultiplos] = useState(false);
+  const [progressoMultiplos, setProgressoMultiplos] = useState<{ atual: number; total: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -62,6 +66,35 @@ export const BackupSyncModal: React.FC<BackupSyncModalProps> = ({
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       setFeedback({ tipo: 'erro', texto: `Erro ao baixar: ${msg}` });
+    }
+  };
+
+  const handleDownloadMultiplos = async () => {
+    const qtd = Math.max(2, Math.min(20, Math.floor(Number(quantidadeMultiplos) || 2)));
+    setQuantidadeMultiplos(qtd);
+    setGerandoMultiplos(true);
+    setProgressoMultiplos({ atual: 0, total: qtd });
+    setFeedback(null);
+    try {
+      await BackupSyncService.baixarMultiplosArquivosBackup(qtd, (atual, total) => {
+        setProgressoMultiplos({ atual, total });
+      });
+      const agora = new Date();
+      const dia = String(agora.getDate()).padStart(2, '0');
+      const mes = String(agora.getMonth() + 1).padStart(2, '0');
+      const ano = agora.getFullYear();
+      const hojeBr = `${dia}/${mes}/${ano}`;
+      localStorage.setItem('mefisa_data_ultimo_backup', hojeBr);
+      setFeedback({
+        tipo: 'sucesso',
+        texto: `${qtd} arquivos de backup independentes (uso único) gerados e baixados em ${hojeBr}!`,
+      });
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setFeedback({ tipo: 'erro', texto: `Erro ao gerar backups em lote: ${msg}` });
+    } finally {
+      setGerandoMultiplos(false);
+      setProgressoMultiplos(null);
     }
   };
 
@@ -246,6 +279,59 @@ export const BackupSyncModal: React.FC<BackupSyncModalProps> = ({
                 <Download className="w-4 h-4" />
                 <span>Baixar Arquivo de Backup (.json)</span>
               </button>
+
+              <div className="p-2.5 rounded-xl bg-white/80 dark:bg-slate-900/60 border border-blue-200 dark:border-blue-800 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-blue-900 dark:text-blue-200 flex items-center gap-1.5">
+                    <Layers className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    <span>Vários Backups de Uma Vez</span>
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {[2, 3, 5, 10].map((qtdPreset) => (
+                      <button
+                        key={qtdPreset}
+                        type="button"
+                        disabled={gerandoMultiplos}
+                        onClick={() => setQuantidadeMultiplos(qtdPreset)}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-colors cursor-pointer border ${
+                          quantidadeMultiplos === qtdPreset
+                            ? 'bg-blue-600 text-white border-blue-600'
+                            : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        {qtdPreset}x
+                      </button>
+                    ))}
+                    <input
+                      type="number"
+                      min={2}
+                      max={20}
+                      disabled={gerandoMultiplos}
+                      value={quantidadeMultiplos}
+                      onChange={(e) => {
+                        const val = parseInt(e.target.value, 10);
+                        setQuantidadeMultiplos(Number.isNaN(val) ? 2 : Math.max(1, Math.min(20, val)));
+                      }}
+                      className="w-12 px-1 py-0.5 text-[11px] font-bold text-center rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                      title="Quantidade de backups independentes (2 a 20)"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={gerandoMultiplos}
+                  onClick={handleDownloadMultiplos}
+                  className="w-full py-2 px-3 rounded-xl bg-[#002172] hover:bg-[#001752] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <Layers className="w-3.5 h-3.5 text-[#91CA0C]" />
+                  <span>
+                    {gerandoMultiplos && progressoMultiplos
+                      ? `Gerando ${progressoMultiplos.atual} de ${progressoMultiplos.total}...`
+                      : `Baixar ${Math.max(2, Math.min(20, quantidadeMultiplos))} Backups (.json)`}
+                  </span>
+                </button>
+              </div>
+
               <button
                 type="button"
                 onClick={handleCopiar}

@@ -15,6 +15,7 @@ import {
   PreferenciasNotificacaoGestao,
 } from '../types/clinic';
 import { HolidayService } from './holidaysService';
+import { CloudSyncService } from './cloudSyncService';
 
 export const STORAGE_KEY_NOTIFICACOES_ANOMALIA = 'mefisa_notificacoes_anomalia_v1';
 export const STORAGE_KEY_PREFERENCIAS_GESTAO = 'mefisa_preferencias_notificacao_v1';
@@ -53,6 +54,7 @@ export function salvarPreferenciasNotificacao(prefs: PreferenciasNotificacaoGest
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
     localStorage.setItem(STORAGE_KEY_PREFERENCIAS_GESTAO, JSON.stringify(prefs));
+    CloudSyncService.salvarConfiguracaoNuvem('preferencias_notificacao', 'PREFERENCIAS_NOTIFICACAO', prefs).catch(() => {});
   } catch (e) {
     console.warn('Erro ao salvar preferências de notificação:', e);
   }
@@ -967,7 +969,9 @@ export function armazenarNotificacaoAnomalia(notif: NotificacaoAnomaliaGestao): 
   try {
     const list = obterNotificacoesAnomalia();
     list.unshift(notif);
-    localStorage.setItem(STORAGE_KEY_NOTIFICACOES_ANOMALIA, JSON.stringify(list));
+    const resumida = list.slice(0, 200);
+    localStorage.setItem(STORAGE_KEY_NOTIFICACOES_ANOMALIA, JSON.stringify(resumida));
+    CloudSyncService.salvarConfiguracaoNuvem('notificacoes_anomalia', 'NOTIFICACOES_ANOMALIA', resumida).catch(() => {});
   } catch (e) {
     console.warn('Erro ao salvar notificação:', e);
   }
@@ -1142,7 +1146,9 @@ export function registrarDuplicidadeExcepcional(dados: {
       dataHora: new Date().toISOString(),
       ...dados,
     });
-    localStorage.setItem(STORAGE_KEY_DUPLICIDADES_CONFIRMADAS, JSON.stringify(lista));
+    const listaAtu = lista.slice(0, 300);
+    localStorage.setItem(STORAGE_KEY_DUPLICIDADES_CONFIRMADAS, JSON.stringify(listaAtu));
+    CloudSyncService.salvarConfiguracaoNuvem('duplicidades_confirmadas', 'DUPLICIDADES_CONFIRMADAS', listaAtu).catch(() => {});
   } catch (e) {
     console.warn('Erro ao salvar duplicidade confirmada:', e);
   }
