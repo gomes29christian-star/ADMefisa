@@ -13,20 +13,25 @@ import {
   ArrowRight,
   Layers,
 } from 'lucide-react';
+import { Lock } from 'lucide-react';
 import { BackupSyncService } from '../../services/backupSyncService';
 import { CloudSyncService } from '../../services/cloudSyncService';
+import { Usuario } from '../../types/clinic';
 
 interface BackupSyncModalProps {
   isOpen: boolean;
   onClose: () => void;
   onDataRestored?: () => void;
+  activeUsuario?: Usuario;
 }
 
 export const BackupSyncModal: React.FC<BackupSyncModalProps> = ({
   isOpen,
   onClose,
   onDataRestored,
+  activeUsuario,
 }) => {
+  const isAdmin = activeUsuario?.papel === 'ADMINISTRADOR';
   const [resumo, setResumo] = useState(() => BackupSyncService.obterResumoLocal());
   const [copiado, setCopiado] = useState(false);
   const [importTexto, setImportTexto] = useState('');
@@ -134,6 +139,7 @@ export const BackupSyncModal: React.FC<BackupSyncModalProps> = ({
 
   const handleArquivoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
     const reader = new FileReader();
@@ -188,10 +194,12 @@ export const BackupSyncModal: React.FC<BackupSyncModalProps> = ({
             </div>
             <div>
               <h3 className="text-lg font-bold text-slate-900 dark:text-white font-['Quicksand']">
-                Backup e Sincronização de Dados
+                {isAdmin ? 'Backup e Sincronização de Dados' : 'Importar Backup e Sincronizar Dados'}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Migre facilmente seus pacientes, autorizações e configurações entre o Studio e o GitHub Pages.
+                {isAdmin
+                  ? 'Migre facilmente seus pacientes, autorizações e configurações entre o Studio e o GitHub Pages.'
+                  : 'Importe um arquivo de backup (.json) ou sincronize os dados com a nuvem neste navegador.'}
               </p>
             </div>
           </div>
@@ -259,98 +267,107 @@ export const BackupSyncModal: React.FC<BackupSyncModalProps> = ({
           </div>
         )}
 
-        {/* Ações: Exportar e Importar lado a lado */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* Coluna 1: Exportar (Fazer no Studio) */}
-          <div className="p-4 rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/30 dark:bg-blue-950/20 space-y-3">
-            <div className="flex items-center gap-2 text-blue-900 dark:text-blue-300 font-bold text-sm">
-              <Download className="w-4 h-4" />
-              <span>1. Exportar Dados (No Studio)</span>
-            </div>
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              Gere uma cópia completa de todos os pacientes e dados cadastrados aqui no Studio para transferir ao GitHub.
-            </p>
-            <div className="flex flex-col gap-2 pt-1">
-              <button
-                type="button"
-                onClick={handleDownload}
-                className="w-full py-2.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
-              >
+        {/* Ações: Exportar (ADM) e Importar (Qualquer usuário) */}
+        <div className={`grid grid-cols-1 ${isAdmin ? 'md:grid-cols-2' : ''} gap-4`}>
+          {/* Coluna 1: Exportar — Exclusivo para Administradores */}
+          {isAdmin ? (
+            <div className="p-4 rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/30 dark:bg-blue-950/20 space-y-3">
+              <div className="flex items-center gap-2 text-blue-900 dark:text-blue-300 font-bold text-sm">
                 <Download className="w-4 h-4" />
-                <span>Baixar Arquivo de Backup (.json)</span>
-              </button>
-
-              <div className="p-2.5 rounded-xl bg-white/80 dark:bg-slate-900/60 border border-blue-200 dark:border-blue-800 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-bold text-blue-900 dark:text-blue-200 flex items-center gap-1.5">
-                    <Layers className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                    <span>Vários Backups de Uma Vez</span>
-                  </span>
-                  <div className="flex items-center gap-1">
-                    {[2, 3, 5, 10].map((qtdPreset) => (
-                      <button
-                        key={qtdPreset}
-                        type="button"
-                        disabled={gerandoMultiplos}
-                        onClick={() => setQuantidadeMultiplos(qtdPreset)}
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-colors cursor-pointer border ${
-                          quantidadeMultiplos === qtdPreset
-                            ? 'bg-blue-600 text-white border-blue-600'
-                            : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
-                        }`}
-                      >
-                        {qtdPreset}x
-                      </button>
-                    ))}
-                    <input
-                      type="number"
-                      min={2}
-                      max={20}
-                      disabled={gerandoMultiplos}
-                      value={quantidadeMultiplos}
-                      onChange={(e) => {
-                        const val = parseInt(e.target.value, 10);
-                        setQuantidadeMultiplos(Number.isNaN(val) ? 2 : Math.max(1, Math.min(20, val)));
-                      }}
-                      className="w-12 px-1 py-0.5 text-[11px] font-bold text-center rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
-                      title="Quantidade de backups independentes (2 a 20)"
-                    />
-                  </div>
-                </div>
+                <span>1. Exportar Dados (No Studio)</span>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Gere uma cópia completa de todos os pacientes e dados cadastrados aqui no Studio para transferir ao GitHub.
+              </p>
+              <div className="flex flex-col gap-2 pt-1">
                 <button
                   type="button"
-                  disabled={gerandoMultiplos}
-                  onClick={handleDownloadMultiplos}
-                  className="w-full py-2 px-3 rounded-xl bg-[#002172] hover:bg-[#001752] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+                  onClick={handleDownload}
+                  className="w-full py-2.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
                 >
-                  <Layers className="w-3.5 h-3.5 text-[#91CA0C]" />
-                  <span>
-                    {gerandoMultiplos && progressoMultiplos
-                      ? `Gerando ${progressoMultiplos.atual} de ${progressoMultiplos.total}...`
-                      : `Baixar ${Math.max(2, Math.min(20, quantidadeMultiplos))} Backups (.json)`}
-                  </span>
+                  <Download className="w-4 h-4" />
+                  <span>Baixar Arquivo de Backup (.json)</span>
+                </button>
+
+                <div className="p-2.5 rounded-xl bg-white/80 dark:bg-slate-900/60 border border-blue-200 dark:border-blue-800 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-blue-900 dark:text-blue-200 flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                      <span>Vários Backups de Uma Vez</span>
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {[2, 3, 5, 10].map((qtdPreset) => (
+                        <button
+                          key={qtdPreset}
+                          type="button"
+                          disabled={gerandoMultiplos}
+                          onClick={() => setQuantidadeMultiplos(qtdPreset)}
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-colors cursor-pointer border ${
+                            quantidadeMultiplos === qtdPreset
+                              ? 'bg-blue-600 text-white border-blue-600'
+                              : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          {qtdPreset}x
+                        </button>
+                      ))}
+                      <input
+                        type="number"
+                        min={2}
+                        max={20}
+                        disabled={gerandoMultiplos}
+                        value={quantidadeMultiplos}
+                        onChange={(e) => {
+                          const val = parseInt(e.target.value, 10);
+                          setQuantidadeMultiplos(Number.isNaN(val) ? 2 : Math.max(1, Math.min(20, val)));
+                        }}
+                        className="w-12 px-1 py-0.5 text-[11px] font-bold text-center rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                        title="Quantidade de backups independentes (2 a 20)"
+                      />
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={gerandoMultiplos}
+                    onClick={handleDownloadMultiplos}
+                    className="w-full py-2 px-3 rounded-xl bg-[#002172] hover:bg-[#001752] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    <Layers className="w-3.5 h-3.5 text-[#91CA0C]" />
+                    <span>
+                      {gerandoMultiplos && progressoMultiplos
+                        ? `Gerando ${progressoMultiplos.atual} de ${progressoMultiplos.total}...`
+                        : `Baixar ${Math.max(2, Math.min(20, quantidadeMultiplos))} Backups (.json)`}
+                    </span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleCopiar}
+                  className="w-full py-2.5 px-3 rounded-xl bg-white dark:bg-slate-800 border border-blue-300 dark:border-blue-700 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-slate-700 font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  {copiado ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                  <span>{copiado ? 'Dados Copiados!' : 'Copiar Dados para Área de Transferência'}</span>
                 </button>
               </div>
-
-              <button
-                type="button"
-                onClick={handleCopiar}
-                className="w-full py-2.5 px-3 rounded-xl bg-white dark:bg-slate-800 border border-blue-300 dark:border-blue-700 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-slate-700 font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
-              >
-                {copiado ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
-                <span>{copiado ? 'Dados Copiados!' : 'Copiar Dados para Área de Transferência'}</span>
-              </button>
             </div>
-          </div>
+          ) : (
+            <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-300">
+              <Lock className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+              <span>
+                <strong>Exportação restrita:</strong> apenas Administradores (ADM) podem exportar backups. Você pode importar arquivos <code className="font-mono">.json</code> livremente abaixo.
+              </span>
+            </div>
+          )}
 
-          {/* Coluna 2: Importar (Fazer no GitHub Pages) */}
+          {/* Coluna 2: Importar (Qualquer usuário) */}
           <div className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/30 dark:bg-emerald-950/20 space-y-3">
             <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-300 font-bold text-sm">
               <Upload className="w-4 h-4" />
-              <span>2. Importar Dados (No GitHub)</span>
+              <span>{isAdmin ? '2. Importar Dados (No GitHub)' : 'Importar Arquivo de Backup (.json)'}</span>
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              No GitHub Pages, selecione o arquivo baixado ou cole o código para carregar tudo instantaneamente.
+              Selecione o arquivo <code className="font-mono">.json</code> baixado ou cole o código para carregar os dados instantaneamente neste navegador.
             </p>
             <div className="flex flex-col gap-2 pt-1">
               <input

@@ -251,18 +251,22 @@ export const Header: React.FC<HeaderProps> = ({
           <span className="hidden md:inline">Nuvem Conectada</span>
         </div>
 
-        {/* Botão de Backup e Exportação Manual — Exclusivo Administradores */}
-        {isAdmin && (
-          <button
-            type="button"
-            onClick={onOpenBackup}
-            className="p-2 sm:px-3 sm:py-1.5 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/80 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900 transition-all flex items-center gap-1.5 cursor-pointer text-xs font-bold shadow-2xs"
-            title="Backup & Exportação Manual (Acesso de Administrador)"
-          >
-            <Database className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-            <span className="hidden sm:inline">Backup & Dados (ADM)</span>
-          </button>
-        )}
+        {/* Botão de Backup (ADM) / Importar Backup (Demais usuários) */}
+        <button
+          type="button"
+          onClick={onOpenBackup}
+          className="p-2 sm:px-3 sm:py-1.5 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/80 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900 transition-all flex items-center gap-1.5 cursor-pointer text-xs font-bold shadow-2xs"
+          title={
+            isAdmin
+              ? 'Backup & Exportação Manual (Acesso de Administrador)'
+              : 'Importar Arquivo de Backup (.json) e Sincronizar Dados'
+          }
+        >
+          <Database className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+          <span className="hidden sm:inline">
+            {isAdmin ? 'Backup & Dados (ADM)' : 'Importar Backup'}
+          </span>
+        </button>
 
         {/* Barra de Acessibilidade */}
         <AccessibilityBar />

@@ -12,10 +12,17 @@ import {
   RefreshCw,
   Layers,
 } from 'lucide-react';
+import { Lock } from 'lucide-react';
 import { BackupSyncService } from '../../services/backupSyncService';
 import { CloudSyncService } from '../../services/cloudSyncService';
+import { Usuario } from '../../types/clinic';
 
-export const BackupConfigView: React.FC = () => {
+interface BackupConfigViewProps {
+  activeUsuario?: Usuario;
+}
+
+export const BackupConfigView: React.FC<BackupConfigViewProps> = ({ activeUsuario }) => {
+  const isAdmin = activeUsuario?.papel === 'ADMINISTRADOR';
   const [resumo, setResumo] = useState(() => BackupSyncService.obterResumoLocal());
   const [copiado, setCopiado] = useState(false);
   const [importTexto, setImportTexto] = useState('');
@@ -114,6 +121,7 @@ export const BackupConfigView: React.FC = () => {
 
   const handleArquivoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
     const reader = new FileReader();
@@ -261,104 +269,118 @@ export const BackupConfigView: React.FC = () => {
 
       {/* Painéis Passo a Passo de Migração */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {/* Passo 1: Exportação */}
+        {/* Passo 1: Exportação — Exclusivo Administradores */}
         <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-900 shadow-2xs space-y-4">
           <div className="flex items-center gap-2 text-blue-900 dark:text-blue-300 font-bold text-base">
-            <Download className="w-5 h-5" />
-            <span>Passo 1: Exportar Dados (No Studio)</span>
+            {isAdmin ? <Download className="w-5 h-5" /> : <Lock className="w-5 h-5 text-slate-500" />}
+            <span>Passo 1: Exportar Dados (Exclusivo ADM)</span>
           </div>
 
-          <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-            Se você cadastrou pacientes, médicos ou autorizações aqui no Studio, gere o arquivo de backup para levar para o GitHub Pages.
-          </p>
+          {isAdmin ? (
+            <>
+              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                Se você cadastrou pacientes, médicos ou autorizações aqui no Studio, gere o arquivo de backup para levar para o GitHub Pages.
+              </p>
 
-          <div className="space-y-2.5 pt-2">
-            <button
-              type="button"
-              onClick={handleDownload}
-              className="w-full py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
-            >
-              <Download className="w-4 h-4" />
-              <span>Baixar Arquivo Completo (.json)</span>
-            </button>
+              <div className="space-y-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={handleDownload}
+                  className="w-full py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Baixar Arquivo Completo (.json)</span>
+                </button>
 
-            <div className="p-3.5 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-800/80 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-blue-900 dark:text-blue-200 flex items-center gap-1.5">
-                  <Layers className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                  <span>Gerar Vários Backups de Uma Vez</span>
-                </span>
-                <span className="text-[10px] font-semibold text-blue-700 dark:text-blue-300">
-                  Uso único por arquivo
-                </span>
-              </div>
+                <div className="p-3.5 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-800/80 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-blue-900 dark:text-blue-200 flex items-center gap-1.5">
+                      <Layers className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                      <span>Gerar Vários Backups de Uma Vez</span>
+                    </span>
+                    <span className="text-[10px] font-semibold text-blue-700 dark:text-blue-300">
+                      Uso único por arquivo
+                    </span>
+                  </div>
 
-              <div className="flex flex-wrap items-center gap-1.5">
-                {[2, 3, 5, 10].map((qtdPreset) => (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[2, 3, 5, 10].map((qtdPreset) => (
+                      <button
+                        key={qtdPreset}
+                        type="button"
+                        disabled={gerandoMultiplos}
+                        onClick={() => setQuantidadeMultiplos(qtdPreset)}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer border ${
+                          quantidadeMultiplos === qtdPreset
+                            ? 'bg-blue-600 text-white border-blue-600'
+                            : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-blue-50 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        {qtdPreset}x
+                      </button>
+                    ))}
+                    <div className="flex items-center gap-1.5 ml-auto">
+                      <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                        Qtd:
+                      </label>
+                      <input
+                        type="number"
+                        min={2}
+                        max={20}
+                        disabled={gerandoMultiplos}
+                        value={quantidadeMultiplos}
+                        onChange={(e) => {
+                          const val = parseInt(e.target.value, 10);
+                          setQuantidadeMultiplos(Number.isNaN(val) ? 2 : Math.max(1, Math.min(20, val)));
+                        }}
+                        className="w-16 px-2 py-1 text-xs font-bold text-center rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                      />
+                    </div>
+                  </div>
+
                   <button
-                    key={qtdPreset}
                     type="button"
                     disabled={gerandoMultiplos}
-                    onClick={() => setQuantidadeMultiplos(qtdPreset)}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer border ${
-                      quantidadeMultiplos === qtdPreset
-                        ? 'bg-blue-600 text-white border-blue-600'
-                        : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-blue-50 dark:hover:bg-slate-700'
-                    }`}
+                    onClick={handleDownloadMultiplos}
+                    className="w-full py-2.5 px-4 rounded-xl bg-[#002172] hover:bg-[#001752] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer disabled:opacity-60"
                   >
-                    {qtdPreset}x
+                    <Layers className="w-4 h-4 text-[#91CA0C]" />
+                    <span>
+                      {gerandoMultiplos && progressoMultiplos
+                        ? `Gerando backup ${progressoMultiplos.atual} de ${progressoMultiplos.total}...`
+                        : `Baixar ${Math.max(2, Math.min(20, quantidadeMultiplos))} Backups (.json)`}
+                    </span>
                   </button>
-                ))}
-                <div className="flex items-center gap-1.5 ml-auto">
-                  <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                    Qtd:
-                  </label>
-                  <input
-                    type="number"
-                    min={2}
-                    max={20}
-                    disabled={gerandoMultiplos}
-                    value={quantidadeMultiplos}
-                    onChange={(e) => {
-                      const val = parseInt(e.target.value, 10);
-                      setQuantidadeMultiplos(Number.isNaN(val) ? 2 : Math.max(1, Math.min(20, val)));
-                    }}
-                    className="w-16 px-2 py-1 text-xs font-bold text-center rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
-                  />
                 </div>
+
+                <button
+                  type="button"
+                  onClick={handleCopiar}
+                  className="w-full py-3 px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-blue-300 dark:border-blue-700 text-blue-700 dark:text-blue-300 hover:bg-blue-100/60 dark:hover:bg-slate-700 font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  {copiado ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                  <span>{copiado ? 'Copiado para Área de Transferência!' : 'Copiar Dados para Área de Transferência'}</span>
+                </button>
               </div>
-
-              <button
-                type="button"
-                disabled={gerandoMultiplos}
-                onClick={handleDownloadMultiplos}
-                className="w-full py-2.5 px-4 rounded-xl bg-[#002172] hover:bg-[#001752] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer disabled:opacity-60"
-              >
-                <Layers className="w-4 h-4 text-[#91CA0C]" />
-                <span>
-                  {gerandoMultiplos && progressoMultiplos
-                    ? `Gerando backup ${progressoMultiplos.atual} de ${progressoMultiplos.total}...`
-                    : `Baixar ${Math.max(2, Math.min(20, quantidadeMultiplos))} Backups (.json)`}
-                </span>
-              </button>
+            </>
+          ) : (
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2 text-xs text-slate-600 dark:text-slate-300">
+              <div className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                <Lock className="w-4 h-4 text-slate-500" />
+                <span>Exportação bloqueada para este perfil</span>
+              </div>
+              <p className="leading-relaxed">
+                Por segurança, apenas usuários com perfil de <strong>Administrador (ADM)</strong> podem exportar backups da clínica. Você pode utilizar normalmente o painel ao lado para importar um arquivo <code className="font-mono">.json</code>.
+              </p>
             </div>
-
-            <button
-              type="button"
-              onClick={handleCopiar}
-              className="w-full py-3 px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-blue-300 dark:border-blue-700 text-blue-700 dark:text-blue-300 hover:bg-blue-100/60 dark:hover:bg-slate-700 font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
-            >
-              {copiado ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
-              <span>{copiado ? 'Copiado para Área de Transferência!' : 'Copiar Dados para Área de Transferência'}</span>
-            </button>
-          </div>
+          )}
         </div>
 
-        {/* Passo 2: Importação */}
+        {/* Passo 2: Importação (Liberado para qualquer usuário) */}
         <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-900 shadow-2xs space-y-4">
           <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-300 font-bold text-base">
             <Upload className="w-5 h-5" />
-            <span>Passo 2: Importar Dados (No GitHub Pages)</span>
+            <span>Passo 2: Importar Dados (.json)</span>
           </div>
 
           <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">

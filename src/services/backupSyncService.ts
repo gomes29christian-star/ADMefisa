@@ -233,6 +233,9 @@ export const BackupSyncService = {
    * Faz o download automático de um arquivo .json criptografado de uso único
    */
   baixarArquivoBackup(containerPersonalizado?: ClinicBackupContainer, sufixoArquivo?: string): void {
+    if (!this.podeExportarBackup()) {
+      throw new Error('Apenas usuários Administradores (ADM) podem exportar arquivos de backup.');
+    }
     const container = containerPersonalizado || this.gerarBackup();
     const jsonStr = JSON.stringify(container, null, 2);
     const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8;' });
@@ -257,6 +260,9 @@ export const BackupSyncService = {
     quantidade: number,
     onProgresso?: (atual: number, total: number) => void
   ): Promise<ClinicBackupContainer[]> {
+    if (!this.podeExportarBackup()) {
+      throw new Error('Apenas usuários Administradores (ADM) podem exportar arquivos de backup.');
+    }
     const containers = this.gerarMultiplosBackups(quantidade);
     const total = containers.length;
     const padLen = String(total).length < 2 ? 2 : String(total).length;
@@ -278,6 +284,9 @@ export const BackupSyncService = {
    * Copia o backup criptografado serializado diretamente para a área de transferência
    */
   async copiarBackupParaClipboard(): Promise<boolean> {
+    if (!this.podeExportarBackup()) {
+      return false;
+    }
     const container = this.gerarBackup();
     const jsonStr = JSON.stringify(container);
     try {
@@ -303,7 +312,8 @@ export const BackupSyncService = {
       let containerInput: any;
       if (typeof jsonStrOuObjeto === 'string') {
         try {
-          containerInput = JSON.parse(jsonStrOuObjeto);
+          const sanitizedStr = jsonStrOuObjeto.replace(/^\uFEFF/, '').trim();
+          containerInput = JSON.parse(sanitizedStr);
         } catch {
           return {
             sucesso: false,
@@ -376,11 +386,37 @@ export const BackupSyncService = {
         return { sucesso: false, mensagem: 'O backup informado está vazio.' };
       }
 
+      let sessaoAtivaAtual = false;
+      let usuarioAtivoAtualId: string | null = null;
+      try {
+        sessaoAtivaAtual = sessionStorage.getItem('mefisa_session_active') === 'true';
+        usuarioAtivoAtualId = localStorage.getItem('clinica_mefisa_active_usuario_id_v1');
+      } catch {}
+
+      const consumidosLocaisAntes = this.obterBackupsConsumidos();
+
       chaves.forEach((chave) => {
         const valor = payloadDescriptografado!.dadosStorage[chave];
-        if (typeof valor === 'string') {
-          localStorage.setItem(chave, valor);
+        if (typeof valor !== 'string') return;
+
+        // Não sobrescrever a sessão do usuário logado atualmente ao importar um backup
+        if (chave === 'clinica_mefisa_active_usuario_id_v1' && sessaoAtivaAtual && usuarioAtivoAtualId) {
+          return;
         }
+
+        // Mesclar IDs de backups consumidos em vez de apagar os já registrados localmente
+        if (chave === STORAGE_KEY_CONSUMED_BACKUPS) {
+          try {
+            const parsedBackupConsumed = JSON.parse(valor);
+            if (Array.isArray(parsedBackupConsumed)) {
+              const merged = Array.from(new Set([...consumidosLocaisAntes, ...parsedBackupConsumed]));
+              localStorage.setItem(STORAGE_KEY_CONSUMED_BACKUPS, JSON.stringify(merged));
+              return;
+            }
+          } catch {}
+        }
+
+        localStorage.setItem(chave, valor);
       });
 
       // Registrar o token de backup como CONSUMIDO/INUTILIZADO
@@ -402,6 +438,25 @@ export const BackupSyncService = {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       return { sucesso: false, mensagem: `Falha ao processar arquivo de backup: ${msg}` };
+    }
+  },
+
+  /**
+   * Verifica se o usuário atualmente ativo na sessão possui papel de ADMINISTRADOR para exportar backups
+   */
+  podeExportarBackup(): boolean {
+    if (typeof window === 'undefined' || !window.localStorage) return true;
+    try {
+      const activeId = localStorage.getItem('clinica_mefisa_active_usuario_id_v1');
+      const rawUsers = localStorage.getItem('clinica_mefisa_usuarios_custom_v1');
+      if (!activeId || !rawUsers) return true;
+      const users = JSON.parse(rawUsers);
+      if (!Array.isArray(users)) return true;
+      const activeUser = users.find((u: { id?: string; papel?: string }) => u?.id === activeId);
+      if (!activeUser) return true;
+      return activeUser.papel === 'ADMINISTRADOR';
+    } catch {
+      return true;
     }
   },
 };

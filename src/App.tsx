@@ -403,6 +403,7 @@ function MainApp() {
       <BackupSyncModal
         isOpen={isBackupOpen}
         onClose={() => setIsBackupOpen(false)}
+        activeUsuario={activeUsuario}
         onDataRestored={() => {
           setAllUsers(carregarUsuariosIniciais());
           setAutorizacoesApp(carregarAutorizacoesIniciais());

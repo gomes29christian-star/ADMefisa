@@ -63,6 +63,7 @@ export const LoginLockScreen: React.FC<LoginLockScreenProps> = ({
 
   const handleRestaurarArquivoJson = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
     const reader = new FileReader();

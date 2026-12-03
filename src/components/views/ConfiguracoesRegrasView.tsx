@@ -208,7 +208,7 @@ export const ConfiguracoesRegrasView: React.FC<ConfiguracoesRegrasViewProps> = (
       ) : activeSubTab === 'deletados' ? (
         <RegistrosDeletadosView activeUsuario={activeUsuario} />
       ) : activeSubTab === 'backup' ? (
-        <BackupConfigView />
+        <BackupConfigView activeUsuario={activeUsuario} />
       ) : (
         <div className="space-y-6">
 
