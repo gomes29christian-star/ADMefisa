@@ -21,6 +21,8 @@ import { ArchitectureDocModal } from './components/documentation/ArchitectureDoc
 import { FeriadoVesperaModal } from './components/common/FeriadoVesperaModal';
 import { BackupSyncModal } from './components/common/BackupSyncModal';
 import { BackupDailyReminderModal } from './components/common/BackupDailyReminderModal';
+import { AppUpdatePrompt } from './components/common/AppUpdatePrompt';
+import { AppUpdateService } from './services/appUpdateService';
 import { CloudSyncService } from './services/cloudSyncService';
 import { HolidayService } from './services/holidaysService';
 import { MOCK_USUARIOS, MOCK_AUDITORIA, MOCK_PENDENCIAS } from './data/mockClinicData';
@@ -113,17 +115,41 @@ function MainApp() {
     };
 
     CloudSyncService.initRealtimeSync();
+    AppUpdateService.iniciarMonitoramento();
     const unsubscribe = CloudSyncService.subscribe(atualizarDadosGlobaisApp);
+
+    const handleOnlineOrResume = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        CloudSyncService.reconciliarAoRetomarSessao(false).catch(() => {});
+      }
+    };
+    const handleOnline = () => {
+      CloudSyncService.reconciliarAoRetomarSessao(true).catch(() => {});
+    };
+
     window.addEventListener('usuarios_updated', atualizarDadosGlobaisApp);
     window.addEventListener('autorizacoes_updated', atualizarDadosGlobaisApp);
     window.addEventListener('cloud_sync_updated', atualizarDadosGlobaisApp);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('focus', handleOnlineOrResume);
+    document.addEventListener('visibilitychange', handleOnlineOrResume);
+
     return () => {
       unsubscribe();
+      AppUpdateService.pararMonitoramento();
       window.removeEventListener('usuarios_updated', atualizarDadosGlobaisApp);
       window.removeEventListener('autorizacoes_updated', atualizarDadosGlobaisApp);
       window.removeEventListener('cloud_sync_updated', atualizarDadosGlobaisApp);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('focus', handleOnlineOrResume);
+      document.removeEventListener('visibilitychange', handleOnlineOrResume);
     };
   }, []);
+
+  React.useEffect(() => {
+    if (!isSessionUnlocked) return;
+    CloudSyncService.reconciliarAoRetomarSessao(true).catch(() => {});
+  }, [isSessionUnlocked, activeUsuario?.id]);
 
   // Lembrete Diário de Backup do Site — Exclusivo para Administradores (ADMs)
   React.useEffect(() => {
@@ -417,6 +443,7 @@ function MainApp() {
         usuarioNome={activeUsuario?.nome}
       />
     </div>
+    <AppUpdatePrompt />
     </>
   );
 }

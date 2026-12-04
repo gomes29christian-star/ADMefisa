@@ -1358,7 +1358,7 @@ export class PacientesService {
       registroId: pacienteAlvo.id,
       descricaoRegistro: `Paciente ${pacienteAlvo.nome} (Sincronizado para todos com este nome)`,
       campoAlterado: 'formulario',
-      valorAnterior: pacienteAlvo.formulario ? pacienteAlvo.formulario.nomeArquivo : 'Nenhum',
+      valorAnterior: pacienteAlvo.formulario ? (pacienteAlvo.formulario.nomeArquivo || pacienteAlvo.formulario.dataEmissao) : 'Nenhum',
       valorNovo: `${formularioDados.nomeArquivo} (Emissão: ${formularioDados.dataEmissao}, Vencimento 180d: ${calculoVenc.dataVencimento})`,
       motivo: 'Registro de documento com validade de 6 meses (180 dias) propagado para homônimos',
     };
@@ -1504,6 +1504,7 @@ export class PacientesService {
         }
       });
       localStorage.setItem(STORAGE_AUDITORIA_KEY, JSON.stringify(listaUnica.slice(0, 200)));
+      CloudSyncService.salvarConfiguracaoNuvem('auditoria_pacientes', 'AUDITORIA_PACIENTES', listaUnica.slice(0, 150)).catch(() => {});
     } catch {
       // Ignora erro de storage
     }

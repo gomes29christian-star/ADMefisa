@@ -3,6 +3,8 @@ import { GuiaDigitacao } from '../types/clinic';
 import { MOCK_AUDITORIA } from '../data/mockClinicData';
 import { CloudSyncService } from './cloudSyncService';
 import { validarEManterDatasCustomizadas } from './procedimentosPacienteService';
+import { matchDateFilter, matchTextFilter } from '../utils/filterUtils';
+import { converterDataParaIso } from './pacientesService';
 
 const STORAGE_KEY_AUTORIZACOES = 'clinica_mefisa_autorizacoes_v2';
 const STORAGE_KEY_GUIAS_FATURAMENTO = 'clinica_mefisa_guias_faturamento_v2';
@@ -16,6 +18,142 @@ export const calcularDiasCorridos = (dataInicioStr: string): number => {
   const diffTime = hoje.getTime() - inicio.getTime();
   const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
   return Math.max(0, diffDays);
+};
+
+export interface FiltroAutorizacoesListaParams {
+  secaoAtiva: 'TODAS' | 'ABA' | 'CONVENCIONAL';
+  filtroStatus: string;
+  filtroResponsavel: string;
+  apenasMinhas: boolean;
+  filtroTempo: string;
+  filtroAlerta: string;
+  pesquisa: string;
+  filtroDataInicio: string;
+  filtroDataFim: string;
+  filtrosColunas: {
+    paciente: string;
+    procedimento: string;
+    prestador: string;
+    solicitacao: string;
+    quantidade: string;
+    status: string;
+    responsavel: string;
+  };
+  usuarioAtualNome?: string;
+}
+
+const normalizarTextoFiltroAut = (str?: string): string =>
+  (str || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+export const filtrarAutorizacoesLista = (
+  autorizacoes: AutorizacaoV2[],
+  params: FiltroAutorizacoesListaParams
+): AutorizacaoV2[] => {
+  const {
+    secaoAtiva,
+    filtroStatus,
+    filtroResponsavel,
+    apenasMinhas,
+    filtroTempo,
+    filtroAlerta,
+    pesquisa,
+    filtroDataInicio,
+    filtroDataFim,
+    filtrosColunas,
+    usuarioAtualNome,
+  } = params;
+
+  const usuarioNorm = normalizarTextoFiltroAut(usuarioAtualNome);
+  const respFiltroNorm = normalizarTextoFiltroAut(filtroResponsavel);
+
+  return autorizacoes.filter((aut) => {
+    if (filtroStatus !== 'TODOS' && aut.status !== filtroStatus) return false;
+
+    if (filtroResponsavel !== 'TODOS' && normalizarTextoFiltroAut(aut.responsavel) !== respFiltroNorm) {
+      return false;
+    }
+
+    const isConv =
+      aut.classificacao === 'CONVENCIONAL' ||
+      (aut.procedimento || '').toLowerCase().includes('sessão de');
+    if (secaoAtiva === 'ABA' && isConv) return false;
+    if (secaoAtiva === 'CONVENCIONAL' && !isConv) return false;
+
+    if (apenasMinhas && usuarioNorm) {
+      const respNorm = normalizarTextoFiltroAut(aut.responsavel);
+      if (!respNorm || respNorm !== usuarioNorm) return false;
+    }
+
+    const diasCalc =
+      aut.status === 'EM_ANALISE' ? calcularDiasCorridos(aut.dataSolicitacao) : aut.diasEmAnalise || 0;
+
+    if (filtroTempo === 'MENOS_7' && (aut.status !== 'EM_ANALISE' || diasCalc >= 7)) return false;
+    if (filtroTempo === 'MAIOR_OU_IGUAL_7' && (aut.status !== 'EM_ANALISE' || diasCalc < 7)) return false;
+
+    if (filtroAlerta === 'COM_ALERTA' && !(aut.status === 'EM_ANALISE' && diasCalc > 7)) return false;
+    if (filtroAlerta === 'SEM_ALERTA' && aut.status === 'EM_ANALISE' && diasCalc > 7) return false;
+
+    if (filtroDataInicio || filtroDataFim) {
+      const dataSolIso = converterDataParaIso(aut.dataSolicitacao) || aut.dataSolicitacao || '';
+      if (filtroDataInicio && dataSolIso < filtroDataInicio) return false;
+      if (filtroDataFim && dataSolIso > filtroDataFim) return false;
+    }
+
+    if (pesquisa && pesquisa.trim()) {
+      const termo = pesquisa.trim();
+      const matchPaciente = matchTextFilter(aut.pacienteNome, termo);
+      const matchCart = matchTextFilter(aut.carteirinha, termo);
+      const matchProc = matchTextFilter(aut.procedimento, termo);
+      const matchOp = matchTextFilter(aut.operadora, termo);
+      const matchPrest = matchTextFilter(aut.prestador, termo);
+      const matchNum = matchTextFilter(aut.numeroAutorizacao, termo);
+      const matchResp = matchTextFilter(aut.responsavel, termo);
+      const matchData = matchDateFilter(aut.dataSolicitacao, termo) || matchDateFilter(aut.dataAutorizacao, termo);
+
+      if (!matchPaciente && !matchCart && !matchProc && !matchOp && !matchPrest && !matchNum && !matchResp && !matchData) {
+        return false;
+      }
+    }
+
+    if (filtrosColunas.paciente) {
+      const matchPac = matchTextFilter(aut.pacienteNome, filtrosColunas.paciente);
+      const matchCart = matchTextFilter(aut.carteirinha, filtrosColunas.paciente);
+      if (!matchPac && !matchCart) return false;
+    }
+
+    if (filtrosColunas.procedimento) {
+      const matchProc = matchTextFilter(aut.procedimento, filtrosColunas.procedimento);
+      const matchOp = matchTextFilter(aut.operadora, filtrosColunas.procedimento);
+      if (!matchProc && !matchOp) return false;
+    }
+
+    if (filtrosColunas.prestador && !matchTextFilter(aut.prestador, filtrosColunas.prestador)) {
+      return false;
+    }
+
+    if (filtrosColunas.solicitacao && !matchDateFilter(aut.dataSolicitacao, filtrosColunas.solicitacao)) {
+      return false;
+    }
+
+    if (filtrosColunas.quantidade && String(aut.quantidadeSolicitada) !== filtrosColunas.quantidade.trim()) {
+      return false;
+    }
+
+    if (filtrosColunas.status && aut.status !== filtrosColunas.status) {
+      return false;
+    }
+
+    if (filtrosColunas.responsavel && !matchTextFilter(aut.responsavel, filtrosColunas.responsavel)) {
+      return false;
+    }
+
+    return true;
+  });
 };
 
 export const carregarAutorizacoesIniciais = (): AutorizacaoV2[] => {

@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState } from 'react';
 import {
   User,
   Calendar,
@@ -8,8 +8,6 @@ import {
   FileText,
   Clock,
   AlertTriangle,
-  Download,
-  Printer,
   History,
   CheckCircle2,
   ExternalLink,
@@ -20,10 +18,6 @@ import {
   EyeOff,
   Plus,
   ArrowRight,
-  FileCheck2,
-  Upload,
-  FileType,
-  Image as ImageIcon,
   Copy,
   Check,
   Zap,
@@ -59,9 +53,6 @@ import {
 } from '../../services/businessRules';
 import { ProcedimentosService } from '../../services/procedimentosService';
 import { identificarSessoesPorSemanaDoProcedimento, obterDiasDeAtendimentoDoProcedimento } from '../../services/procedimentosPacienteService';
-import { VisualizadorFormularioModal } from './VisualizadorFormularioModal';
-import { FormularioStorageService } from '../../services/formularioStorageService';
-import { converterArquivoParaImagens } from '../../services/pdfConverterService';
 
 interface PacientePerfilDrawerProps {
   paciente: Paciente;
@@ -85,6 +76,7 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
   React.useEffect(() => {
     if (pacienteProp) {
       setPaciente(pacienteProp);
+      setDataEmissaoDrawer(pacienteProp.formulario?.dataEmissao || '');
     }
   }, [pacienteProp]);
 
@@ -92,6 +84,7 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
     const handlePacientesUpdated = (e: CustomEvent) => {
       if (e.detail && (e.detail.id === pacienteProp.id || e.detail.nome === pacienteProp.nome)) {
         setPaciente(e.detail);
+        setDataEmissaoDrawer(e.detail.formulario?.dataEmissao || '');
       }
     };
     window.addEventListener('pacientes_updated', handlePacientesUpdated as EventListener);
@@ -108,7 +101,6 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
   const [modalEditarAberto, setModalEditarAberto] = useState(false);
   const [modalTrocarCartAberto, setModalTrocarCartAberto] = useState(false);
   const [modalResponsaveisAberto, setModalResponsaveisAberto] = useState(false);
-  const [modalVisualizarFormAberto, setModalVisualizarFormAberto] = useState(false);
 
   // Modo de visualização: Prontuário Geral ou Modo de Autorização
   const [modoVisualizacao, setModoVisualizacao] = useState<'prontuario' | 'autorizacao'>('prontuario');
@@ -132,79 +124,16 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
   // Aba ativa de histórico futuro
   const [abaHistorico, setAbaHistorico] = useState<'autorizacoes' | 'sessoes' | 'guias' | 'analises' | 'auditoria'>('autorizacoes');
 
-  const [fileInputDrawerRefState, setFileInputDrawerRefState] = useState<any>(null);
   const [dataEmissaoDrawer, setDataEmissaoDrawer] = useState<string>(
-    paciente.formulario?.dataEmissao || new Date().toISOString().slice(0, 10)
+    paciente.formulario?.dataEmissao || ''
   );
-
-  const fileInputDrawerRef = useRef<HTMLInputElement>(null);
-
-  const handleImportarArquivo = async (file: File) => {
-    const nome = file.name;
-    const extensao = nome.split('.').pop()?.toLowerCase();
-    const isImg =
-      extensao === 'jpeg' ||
-      extensao === 'jpg' ||
-      extensao === 'png' ||
-      extensao === 'webp' ||
-      file.type.startsWith('image/');
-
-    const tipoIdentificado: 'pdf' | 'jpeg' = isImg ? 'jpeg' : 'pdf';
-    const tamanhoKb = Math.round(file.size / 1024) || 350;
-    const dataEmissaoUsada = dataEmissaoDrawer || new Date().toISOString().slice(0, 10);
-    const vencimentoInfo = calcularVencimentoFormulario(dataEmissaoUsada);
-
-    try {
-      // Converte páginas para visualização de alta definição se for PDF ou lê imagem direta
-      const imagens = await converterArquivoParaImagens(file);
-      // Salva o arquivo real original intacto no IndexedDB para este paciente e todos os homônimos
-      const todosPacientes = PacientesService.obterPacientes();
-      const homonimos = todosPacientes.filter(
-        (p) => p.nome.trim().toLowerCase() === paciente.nome.trim().toLowerCase()
-      );
-      for (const hom of homonimos) {
-        await FormularioStorageService.salvarArquivoOriginal(hom.id, file, file.name, imagens);
-      }
-      if (!homonimos.some((h) => h.id === paciente.id)) {
-        await FormularioStorageService.salvarArquivoOriginal(paciente.id, file, file.name, imagens);
-      }
-
-      const novoFormulario: FormularioCadastroPaciente = {
-        nomeArquivo: nome,
-        tipoArquivo: tipoIdentificado,
-        tamanhoKb,
-        dataEmissao: dataEmissaoUsada,
-        dataVencimento: vencimentoInfo.dataVencimento,
-        statusVencimento: vencimentoInfo.status,
-        diasRestantes: vencimentoInfo.diasRestantes,
-      };
-
-      const { paciente: atualizado } = PacientesService.atualizarPaciente(
-        paciente.id,
-        {
-          formulario: novoFormulario,
-          pendenciasQuantidade: vencimentoInfo.status === 'VENCIDO' ? 1 : 0,
-        },
-        usuarioAtual,
-        `Importação do formulário cadastral (${nome}) com identificação de formato ${tipoIdentificado.toUpperCase()}`
-      );
-
-      notificarAlteracao(
-        atualizado,
-        `Arquivo original "${nome}" importado com sucesso! Clique em Visualizar para abri-lo exatamente como ele é.`
-      );
-    } catch (err) {
-      console.error('Erro ao importar arquivo do formulário:', err);
-    }
-  };
 
   const handleAtualizarDataEmissao = (novaData: string) => {
     setDataEmissaoDrawer(novaData);
-    if (!paciente.formulario) return;
+    if (!novaData) return;
 
     const vencimentoInfo = calcularVencimentoFormulario(novaData);
     const formularioAtualizado: FormularioCadastroPaciente = {
-      ...paciente.formulario,
       dataEmissao: novaData,
       dataVencimento: vencimentoInfo.dataVencimento,
       statusVencimento: vencimentoInfo.status,
@@ -218,80 +147,27 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
         pendenciasQuantidade: vencimentoInfo.status === 'VENCIDO' ? 1 : 0,
       },
       usuarioAtual,
-      `Atualização da data de emissão do formulário para ${novaData}`
-    );
-
-    notificarAlteracao(atualizado, `Data de emissão atualizada para ${formatarDataBr(novaData, showMonthInitials)} (Vencimento recalculado para ${formatarDataBr(vencimentoInfo.dataVencimento, showMonthInitials)}).`);
-  };
-
-  const handleSimularImportacaoDrawer = async (tipo: 'pdf' | 'jpeg') => {
-    const nomeArquivo =
-      tipo === 'pdf'
-        ? `FORMULARIO-ABA-${paciente.nome.toUpperCase().replace(/\s+/g, '_')}.pdf`
-        : `FORMULARIO-ABA-${paciente.nome.toUpperCase().replace(/\s+/g, '_')}.jpeg`;
-
-    const dataEmissaoUsada = dataEmissaoDrawer || paciente.formulario?.dataEmissao || new Date().toISOString().slice(0, 10);
-    const vencimentoInfo = calcularVencimentoFormulario(dataEmissaoUsada);
-
-    const novoFormulario: FormularioCadastroPaciente = {
-      nomeArquivo,
-      tipoArquivo: tipo,
-      tamanhoKb: 8048,
-      dataEmissao: dataEmissaoUsada,
-      dataVencimento: vencimentoInfo.dataVencimento,
-      statusVencimento: vencimentoInfo.status,
-      diasRestantes: vencimentoInfo.diasRestantes,
-    };
-
-    const { paciente: atualizado } = PacientesService.atualizarPaciente(
-      paciente.id,
-      {
-        formulario: novoFormulario,
-        pendenciasQuantidade: vencimentoInfo.status === 'VENCIDO' ? 1 : 0,
-      },
-      usuarioAtual,
-      `Registro do formulário cadastral (${nomeArquivo})`
+      `Registro/atualização da data de emissão do formulário para ${novaData}`
     );
 
     notificarAlteracao(
       atualizado,
-      `Formulário cadastrado (${nomeArquivo}). Você pode selecionar o arquivo do seu computador a qualquer momento para visualização.`
+      `Data de emissão registrada para ${formatarDataBr(novaData, showMonthInitials)} (Vencimento em 180 dias: ${formatarDataBr(vencimentoInfo.dataVencimento, showMonthInitials)}).`
     );
   };
 
-  const handleBaixarArquivo = async () => {
-    if (!paciente.formulario) return;
-    try {
-      const arq = await FormularioStorageService.obterArquivoOriginal(paciente.id);
-      if (arq && arq.blob) {
-        const url = URL.createObjectURL(arq.blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = arq.nomeArquivo || paciente.formulario.nomeArquivo;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        return;
-      }
-    } catch (e) {
-      console.warn('Erro ao obter arquivo original para download:', e);
-    }
-    if (paciente.formulario.baixarUrl) {
-      const a = document.createElement('a');
-      a.href = paciente.formulario.baixarUrl;
-      a.download = paciente.formulario.nomeArquivo;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-    } else {
-      alert(`O arquivo original "${paciente.formulario.nomeArquivo}" pode ser selecionado no seu computador para download.`);
-    }
-  };
-
-  const handleImprimirArquivo = () => {
-    if (!paciente.formulario) return;
-    window.print();
+  const handleLimparDataEmissao = () => {
+    setDataEmissaoDrawer('');
+    const { paciente: atualizado } = PacientesService.atualizarPaciente(
+      paciente.id,
+      {
+        formulario: undefined,
+        pendenciasQuantidade: 0,
+      },
+      usuarioAtual,
+      'Remoção da data de emissão do formulário'
+    );
+    notificarAlteracao(atualizado, 'Data de emissão do formulário removida.');
   };
 
   // Dados relacionados fictícios do paciente para o histórico futuro
@@ -385,15 +261,22 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
   // 8. Procedimento e Número de Sessões (e relatório de cálculo)
   const todosProcedimentos = ProcedimentosService.obterTodos();
   const procDescOuCod = paciente.procedimentoPrincipal || 'Psicologia ABA';
-  const procEncontrado = todosProcedimentos.find(
+  const procEncontradoExato = todosProcedimentos.find(
     (p) =>
       p.descricao.toLowerCase().trim() === procDescOuCod.toLowerCase().trim() ||
       p.codigo === procDescOuCod ||
       procDescOuCod.toLowerCase().includes(p.descricao.toLowerCase()) ||
       p.descricao.toLowerCase().includes(procDescOuCod.toLowerCase())
-  ) || todosProcedimentos[0];
+  );
+  const procEncontrado = procEncontradoExato || todosProcedimentos[0];
 
   const codigoProcedimentoApenasNumeros = (procEncontrado?.codigo || '66600480').replace(/\D/g, '');
+  const procNomeMensagem = procEncontradoExato?.descricao || paciente.procedimentoPrincipal || procEncontrado?.descricao || 'Procedimento não selecionado';
+  const procCodigoMensagem = procEncontradoExato?.codigo ? procEncontradoExato.codigo.replace(/\D/g, '') : '';
+  const procedimentoComCodigoMensagem = procCodigoMensagem
+    ? `${procNomeMensagem} (${procCodigoMensagem})`
+    : procNomeMensagem;
+  const mensagemFormularioTivita = `Importe o formulário de ${paciente.nome} do procedimento ${procedimentoComCodigoMensagem} da Tivita`;
   const sessoesPorSemana = identificarSessoesPorSemanaDoProcedimento(paciente, procDescOuCod);
 
   const converterDiaNomeParaIndice = (nome: string): number => {
@@ -1014,7 +897,7 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
                       </div>
                     </div>
 
-                    {/* 9. Formulário do Paciente (Download Direto) */}
+                    {/* 9. Formulário do Paciente (Data de Emissão, Validade e Instrução Tivita) */}
                     <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 space-y-3">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
@@ -1024,64 +907,53 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
                           </span>
                         </div>
 
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!paciente.formulario) {
-                                handleSimularImportacaoDrawer('pdf');
-                              }
-                              setModalVisualizarFormAberto(true);
-                            }}
-                            className="flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[#002172] dark:text-blue-200 border border-slate-300 dark:border-slate-700 transition-colors shadow-2xs cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5 text-blue-600" />
-                            <span>Visualizar</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={handleBaixarArquivo}
-                            disabled={!paciente.formulario}
-                            className={`flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all shadow-2xs ${
-                              paciente.formulario
-                                ? 'text-white bg-[#002172] hover:bg-[#001752] cursor-pointer'
-                                : 'text-slate-400 bg-slate-200 dark:bg-slate-800 opacity-50 cursor-not-allowed'
-                            }`}
-                          >
-                            <Download className="w-3.5 h-3.5 text-[#91CA0C]" />
-                            <span>Baixar Formulário</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="p-3 bg-white dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between flex-wrap gap-2 text-xs">
-                        <div className="space-y-0.5">
-                          <div className="font-bold text-slate-800 dark:text-slate-200">
-                            {paciente.formulario?.nomeArquivo || 'Formulário padrão cadastrado'}
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {paciente.formulario ? (
-                              <span>
-                                Emissão: {formatarDataBr(paciente.formulario.dataEmissao, showMonthInitials)} • Vencimento:{' '}
-                                {formatarDataBr(paciente.formulario.dataVencimento, showMonthInitials)} (
-                                {paciente.formulario.diasRestantes} dias restantes)
-                              </span>
-                            ) : (
-                              <span>Formulário pronto para download e anexo no portal</span>
-                            )}
-                          </div>
-                        </div>
-
-                        {paciente.formulario?.statusVencimento === 'VALIDO' ? (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200">
-                            ✓ Válido
+                        {paciente.formulario?.statusVencimento === 'VENCIDO' ? (
+                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-red-600 text-white self-start sm:self-auto">
+                            Vencido ({paciente.formulario.diasRestantes} dias)
+                          </span>
+                        ) : paciente.formulario?.statusVencimento === 'ALERTA_PROXIMO_VENCIMENTO' ? (
+                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-white self-start sm:self-auto">
+                            Vence em {paciente.formulario.diasRestantes} dias
+                          </span>
+                        ) : paciente.formulario ? (
+                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 self-start sm:self-auto">
+                            ✓ Válido ({paciente.formulario.diasRestantes} dias)
                           </span>
                         ) : (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300">
-                            Disponível
+                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300 self-start sm:self-auto">
+                            Sem data registrada
                           </span>
                         )}
+                      </div>
+
+                      <div className="p-3 bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 rounded-xl text-xs font-bold text-[#002172] dark:text-blue-200">
+                        {mensagemFormularioTivita}
+                      </div>
+
+                      <div className="p-3 bg-white dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between flex-wrap gap-3 text-xs">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-slate-600 dark:text-slate-300">Data de Emissão:</span>
+                          <input
+                            type="date"
+                            value={paciente.formulario?.dataEmissao || dataEmissaoDrawer || ''}
+                            onChange={(e) => handleAtualizarDataEmissao(e.target.value)}
+                            className="px-2.5 py-1 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg font-bold text-slate-800 dark:text-white cursor-pointer"
+                          />
+                        </div>
+
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {paciente.formulario ? (
+                            <span>
+                              Vencimento (180 dias):{' '}
+                              <strong className="font-mono text-slate-800 dark:text-slate-200">
+                                {formatarDataBr(paciente.formulario.dataVencimento, showMonthInitials)}
+                              </strong>{' '}
+                              ({paciente.formulario.diasRestantes} dias restantes)
+                            </span>
+                          ) : (
+                            <span>Informe a data de emissão para calcular a validade (180 dias)</span>
+                          )}
+                        </div>
                       </div>
                     </div>
 
@@ -1259,7 +1131,7 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
                       </div>
                     </div>
 
-                    {/* Grid 5 & 6: Formulário do Paciente e Data de Emissão */}
+                    {/* Grid 5 & 6: Instrução do Formulário Tivita e Data de Emissão */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       {/* 5. Formulário do Paciente */}
                       <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 space-y-2">
@@ -1268,41 +1140,24 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
                             <FileText className="w-3.5 h-3.5 text-emerald-600" />
                             <span>5. Formulário do Paciente</span>
                           </span>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (!paciente.formulario) {
-                                  handleSimularImportacaoDrawer('pdf');
-                                }
-                                setModalVisualizarFormAberto(true);
-                              }}
-                              className="px-2.5 py-1 text-xs font-bold rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 transition-colors cursor-pointer shadow-2xs"
-                            >
-                              Visualizar
-                            </button>
-                            <button
-                              type="button"
-                              onClick={handleBaixarArquivo}
-                              disabled={!paciente.formulario}
-                              className={`flex items-center gap-1 px-3 py-1 text-xs font-bold rounded-lg transition-all shadow-2xs ${
-                                paciente.formulario
-                                  ? 'text-white bg-emerald-600 hover:bg-emerald-700 cursor-pointer'
-                                  : 'text-slate-400 bg-slate-200 dark:bg-slate-800 opacity-50 cursor-not-allowed'
+                          {paciente.formulario && (
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                paciente.formulario.statusVencimento === 'VENCIDO'
+                                  ? 'bg-red-600 text-white'
+                                  : paciente.formulario.statusVencimento === 'ALERTA_PROXIMO_VENCIMENTO'
+                                  ? 'bg-amber-500 text-white'
+                                  : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
                               }`}
                             >
-                              <Download className="w-3 h-3" />
-                              <span>Baixar</span>
-                            </button>
-                          </div>
+                              {paciente.formulario.statusVencimento === 'VENCIDO'
+                                ? `Vencido (${paciente.formulario.diasRestantes}d)`
+                                : `Válido (${paciente.formulario.diasRestantes}d)`}
+                            </span>
+                          )}
                         </div>
-                        <div className="p-2.5 bg-white dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-xs flex items-center justify-between">
-                          <span className="font-bold text-slate-800 dark:text-slate-200 truncate">
-                            {paciente.formulario?.nomeArquivo || 'Formulário padrão cadastrado'}
-                          </span>
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                            Pronto
-                          </span>
+                        <div className="p-2.5 bg-emerald-50/80 dark:bg-emerald-950/50 rounded-xl border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-900 dark:text-emerald-200">
+                          {mensagemFormularioTivita}
                         </div>
                       </div>
 
@@ -1328,7 +1183,11 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
                         </div>
                         <div className="p-2.5 bg-white dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 font-mono font-extrabold text-base text-slate-900 dark:text-white flex items-center justify-between">
                           <span>{dataEmissaoFormularioBr}</span>
-                          <span className="text-[11px] font-sans font-normal text-slate-400">dd/mm/aaaa</span>
+                          <span className="text-[11px] font-sans font-normal text-slate-400">
+                            {paciente.formulario
+                              ? `Vencimento: ${formatarDataBr(paciente.formulario.dataVencimento, showMonthInitials)}`
+                              : 'dd/mm/aaaa'}
+                          </span>
                         </div>
                       </div>
                     </div>
@@ -1727,20 +1586,8 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
               </div>
             </div>
 
-            {/* 3. DOCUMENTO & FORMULÁRIO (IMPORTAÇÃO + AUTO-IDENTIFICAÇÃO DE FORMATO + SÓ DEPOIS BAIXAR/IMPRIMIR) */}
-            <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-3">
-              <input
-                ref={fileInputDrawerRef}
-                type="file"
-                accept=".pdf,.jpeg,.jpg,application/pdf,image/jpeg"
-                onChange={(e) => {
-                  if (e.target.files && e.target.files[0]) {
-                    handleImportarArquivo(e.target.files[0]);
-                  }
-                }}
-                className="hidden"
-              />
-
+            {/* 3. DOCUMENTO & FORMULÁRIO (DATA DE EMISSÃO + VALIDADE 180 DIAS + INSTRUÇÃO TIVITA) */}
+            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <FileText className="w-4 h-4 text-[#002172] dark:text-blue-300" />
@@ -1749,180 +1596,81 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
                   </h3>
                 </div>
 
-                {/* Opções de Visualização e Download no Prontuário */}
-                <div className="flex items-center gap-2">
+                {paciente.formulario && (
                   <button
-                    onClick={() => {
-                      if (!paciente.formulario) {
-                        handleSimularImportacaoDrawer('pdf');
-                      }
-                      setModalVisualizarFormAberto(true);
-                    }}
-                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl transition-all shadow-2xs text-white bg-[#002172] hover:bg-[#001752] border border-[#002172] cursor-pointer"
-                    title="Visualizar o formulário dentro do site sem abrir abas externas"
+                    type="button"
+                    onClick={handleLimparDataEmissao}
+                    className="px-2.5 py-1 text-[11px] font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg transition-colors cursor-pointer self-start sm:self-auto"
                   >
-                    <Eye className="w-3.5 h-3.5 text-[#91CA0C]" />
-                    <span>Visualizar Formulário</span>
+                    Limpar data
                   </button>
+                )}
+              </div>
 
-                  <button
-                    onClick={handleBaixarArquivo}
-                    disabled={!paciente.formulario}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl transition-all shadow-2xs ${
-                      paciente.formulario
-                        ? 'text-[#002172] dark:text-blue-200 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 border border-blue-200 dark:border-blue-800 cursor-pointer'
-                        : 'text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 opacity-50 cursor-not-allowed'
-                    }`}
-                    title={
-                      paciente.formulario
-                        ? `Baixar ${paciente.formulario.nomeArquivo}`
-                        : 'Importe o formulário do paciente primeiro para liberar o download'
-                    }
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Baixar Arquivo</span>
-                  </button>
-                </div>
+              <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-xs font-bold text-[#002172] dark:text-blue-200">
+                {mensagemFormularioTivita}
               </div>
 
               {paciente.formulario ? (
-                /* Formulário Importado: Exibe dados e identificação automática do formato */
                 <div
                   className={`p-3.5 rounded-xl border space-y-3 ${
                     paciente.formulario.statusVencimento === 'VENCIDO'
-                      ? 'border-red-300 bg-red-50/60'
+                      ? 'border-red-300 bg-red-50/60 dark:bg-red-950/30 dark:border-red-800'
                       : paciente.formulario.statusVencimento === 'ALERTA_PROXIMO_VENCIMENTO'
-                      ? 'border-amber-300 bg-amber-50/60'
-                      : 'border-emerald-200 bg-emerald-50/40'
+                      ? 'border-amber-300 bg-amber-50/60 dark:bg-amber-950/30 dark:border-amber-800'
+                      : 'border-emerald-200 bg-emerald-50/40 dark:bg-emerald-950/30 dark:border-emerald-800'
                   }`}
                 >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-xs text-slate-900">
-                          {paciente.formulario.nomeArquivo}
-                        </span>
-                        <span
-                          data-force-dark-text="true"
-                          style={{ color: '#0f172a' }}
-                          className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-200 text-slate-900 dark:!text-[#0f172a] force-text-dark"
-                        >
-                          {paciente.formulario.tamanhoKb} KB
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-600 dark:text-slate-300 flex items-center gap-2 flex-wrap">
-                        <span>Emissão:</span>
-                        <input
-                          type="date"
-                          value={paciente.formulario.dataEmissao}
-                          onChange={(e) => handleAtualizarDataEmissao(e.target.value)}
-                          className="px-2 py-0.5 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded font-bold text-slate-800 dark:text-white transition-colors cursor-pointer"
-                        />
-                        <span>•</span>
-                        <span>
-                          Vencimento (180 dias):{' '}
-                          <strong className="font-mono">{formatarDataBr(paciente.formulario.dataVencimento, showMonthInitials)}</strong>
-                        </span>
-                      </div>
+                    <div className="text-[11px] text-slate-700 dark:text-slate-200 flex items-center gap-2 flex-wrap">
+                      <span className="font-bold">Data de Emissão:</span>
+                      <input
+                        type="date"
+                        value={paciente.formulario.dataEmissao}
+                        onChange={(e) => handleAtualizarDataEmissao(e.target.value)}
+                        className="px-2.5 py-1 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-bold text-slate-800 dark:text-white transition-colors cursor-pointer"
+                      />
+                      <span>•</span>
+                      <span>
+                        Vencimento (180 dias):{' '}
+                        <strong className="font-mono">{formatarDataBr(paciente.formulario.dataVencimento, showMonthInitials)}</strong>
+                      </span>
                     </div>
 
-                    <div className="flex items-center gap-2">
-                      <div className="text-right">
-                        {paciente.formulario.statusVencimento === 'VENCIDO' ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-red-600 text-white">
-                            <AlertTriangle className="w-3.5 h-3.5" />
-                            Vencido ({paciente.formulario.diasRestantes} dias)
-                          </span>
-                        ) : paciente.formulario.statusVencimento === 'ALERTA_PROXIMO_VENCIMENTO' ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-500 text-white">
-                            <Clock className="w-3.5 h-3.5" />
-                            Vence em {paciente.formulario.diasRestantes} dias
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-600 text-white">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            Válido ({paciente.formulario.diasRestantes} dias)
-                          </span>
-                        )}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => fileInputDrawerRef.current?.click()}
-                        className="px-2.5 py-1 text-[11px] font-bold text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors shadow-2xs cursor-pointer"
-                        title="Importar outro arquivo para substituir"
-                      >
-                        Substituir
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* IDENTIFICAÇÃO DO FORMATO (SEM DROPDOWN) */}
-                  <div className="pt-2 border-t border-slate-200/60 flex items-center justify-between text-xs">
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-slate-600 text-[11px]">Formato Identificado:</span>
-                      <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#002172] text-white text-[11px] font-bold">
-                        <FileType className="w-3 h-3 text-[#91CA0C]" />
-                        <span>
-                          {paciente.formulario.tipoArquivo === 'pdf'
-                            ? 'DOCUMENTO PDF (.pdf)'
-                            : 'IMAGEM DIGITALIZADA JPEG (.jpeg)'}
+                    <div className="text-right">
+                      {paciente.formulario.statusVencimento === 'VENCIDO' ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-red-600 text-white">
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                          Vencido ({paciente.formulario.diasRestantes} dias)
                         </span>
-                      </div>
-                      <span className="text-[10px] text-slate-500">Detectado automaticamente pelo arquivo</span>
+                      ) : paciente.formulario.statusVencimento === 'ALERTA_PROXIMO_VENCIMENTO' ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-500 text-white">
+                          <Clock className="w-3.5 h-3.5" />
+                          Vence em {paciente.formulario.diasRestantes} dias
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-600 text-white">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Válido ({paciente.formulario.diasRestantes} dias)
+                        </span>
+                      )}
                     </div>
-
-                    <span className="text-[11px] text-emerald-700 font-semibold">
-                      ✓ Download e Impressão liberados
-                    </span>
                   </div>
                 </div>
               ) : (
-                /* Estado: Formulário Ainda Não Importado */
-                <div className="p-4 border-2 border-dashed border-slate-300 rounded-xl bg-slate-50 text-center space-y-3">
-                  <div className="w-9 h-9 mx-auto rounded-full bg-blue-100 flex items-center justify-center text-[#002172]">
-                    <Upload className="w-4 h-4" />
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="text-[11px] text-slate-600 dark:text-slate-300 flex items-center gap-2 flex-wrap">
+                    <span className="font-bold">Registrar Data de Emissão:</span>
+                    <input
+                      type="date"
+                      value={dataEmissaoDrawer}
+                      onChange={(e) => handleAtualizarDataEmissao(e.target.value)}
+                      className="px-2.5 py-1 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-bold text-slate-800 dark:text-white transition-colors cursor-pointer"
+                    />
                   </div>
-                  <div>
-                    <h4 className="text-xs font-bold text-slate-800">
-                      Importar Formulário do Paciente
-                    </h4>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      Para liberar o download e a impressão, selecione o formulário digitalizado (.pdf ou .jpeg).
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => fileInputDrawerRef.current?.click()}
-                      className="flex items-center gap-1.5 px-3.5 py-1.5 bg-[#002172] text-white text-xs font-bold rounded-xl hover:bg-blue-900 transition-colors shadow-2xs"
-                    >
-                      <Upload className="w-3.5 h-3.5 text-[#91CA0C]" />
-                      <span>Selecionar Arquivo</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleSimularImportacaoDrawer('pdf')}
-                      className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 bg-white hover:bg-slate-100 rounded-xl transition-colors border border-slate-200"
-                      title="Simular arquivo em PDF para testes rápidos"
-                    >
-                      + Exemplo .pdf
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSimularImportacaoDrawer('jpeg')}
-                      className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 bg-white hover:bg-slate-100 rounded-xl transition-colors border border-slate-200"
-                      title="Simular arquivo em JPEG para testes rápidos"
-                    >
-                      + Exemplo .jpeg
-                    </button>
-                  </div>
-
-                  <div className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2 font-medium">
-                    ⚠️ Atenção: As opções de <strong>Baixar Arquivo</strong> e <strong>Imprimir</strong> acima estão bloqueadas até que o formulário seja importado.
-                  </div>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Validade automática de 180 dias após a emissão
+                  </span>
                 </div>
               )}
             </div>
@@ -2285,36 +2033,6 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
               pacAtualizado,
               'Lista de responsáveis legais e contato prioritário atualizados'
             );
-          }}
-        />
-      )}
-
-      {/* Sub-Modal de Visualização Interna do Formulário Cadastral */}
-      {modalVisualizarFormAberto && (
-        <VisualizadorFormularioModal
-          paciente={paciente}
-          formulario={
-            paciente.formulario || {
-              nomeArquivo: `formulario_${paciente.nome.toLowerCase().replace(/\s+/g, '_')}.pdf`,
-              tipoArquivo: 'pdf',
-              tamanhoKb: 350,
-              dataEmissao: dataEmissaoDrawer || '2026-10-24',
-              dataVencimento: '2027-04-22',
-              statusVencimento: 'VALIDO',
-              diasRestantes: 180,
-            }
-          }
-          onFechar={() => setModalVisualizarFormAberto(false)}
-          onBaixarArquivo={handleBaixarArquivo}
-          onImprimirArquivo={handleImprimirArquivo}
-          onArquivoCarregado={(novoForm) => {
-            const { paciente: atualizado } = PacientesService.atualizarPaciente(
-              paciente.id,
-              { formulario: novoForm },
-              usuarioAtual,
-              `Substituição do arquivo do formulário para ${novoForm.nomeArquivo}`
-            );
-            notificarAlteracao(atualizado, `Imagem do formulário atualizada para ${novoForm.nomeArquivo}`);
           }}
         />
       )}

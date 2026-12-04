@@ -16,6 +16,8 @@ import {
   Lock,
 } from 'lucide-react';
 import { DeletedRecordsService, DeletedRecord } from '../../services/deletedRecordsService';
+import { PacientesService } from '../../services/pacientesService';
+import { carregarAutorizacoesIniciais, salvarAutorizacoesStorage } from '../../services/autorizacoesService';
 import { Usuario } from '../../types/clinic';
 import { useTheme } from '../../context/ThemeContext';
 import { formatarDataBr } from '../../services/businessRules';
@@ -156,22 +158,15 @@ export const RegistrosDeletadosView: React.FC<RegistrosDeletadosViewProps> = ({
 
     const itensRemovidos = DeletedRecordsService.removerMúltiplosDaLixeira(idsSelecionados);
     
-    // Devolver os itens para o localStorage das suas listas ativas
+    const pacientesParaRestaurar: any[] = [];
+    const autorizacoesParaRestaurar: any[] = [];
+
+    // Devolver os itens para as listas ativas com sincronização em nuvem
     itensRemovidos.forEach((item) => {
-      if (item.tipo === 'paciente') {
-        try {
-          const pacientesSalvos = localStorage.getItem('mefisa_pacientes_v2');
-          const listaPacientes = pacientesSalvos ? JSON.parse(pacientesSalvos) : [];
-          const novaLista = [item.dadosOriginais, ...listaPacientes];
-          localStorage.setItem('mefisa_pacientes_v2', JSON.stringify(novaLista));
-        } catch (e) {}
-      } else if (item.tipo === 'autorizacao') {
-        try {
-          const autSalvas = localStorage.getItem('clinica_mefisa_autorizacoes_v2');
-          const listaAut = autSalvas ? JSON.parse(autSalvas) : [];
-          const novaLista = [item.dadosOriginais, ...listaAut];
-          localStorage.setItem('clinica_mefisa_autorizacoes_v2', JSON.stringify(novaLista));
-        } catch (e) {}
+      if (item.tipo === 'paciente' && item.dadosOriginais) {
+        pacientesParaRestaurar.push(item.dadosOriginais);
+      } else if (item.tipo === 'autorizacao' && item.dadosOriginais) {
+        autorizacoesParaRestaurar.push(item.dadosOriginais);
       } else if (item.tipo === 'faturamento') {
         try {
           const fatSalvos = localStorage.getItem('clinica_mefisa_faturamentos_v1');
@@ -185,6 +180,24 @@ export const RegistrosDeletadosView: React.FC<RegistrosDeletadosViewProps> = ({
         onRestaurarSucesso(item.tipo, item.dadosOriginais);
       }
     });
+
+    if (pacientesParaRestaurar.length > 0) {
+      try {
+        const atuais = PacientesService.obterPacientes();
+        const idsNovos = new Set(pacientesParaRestaurar.map((p) => p?.id).filter(Boolean));
+        const novaLista = [...pacientesParaRestaurar, ...atuais.filter((p) => !idsNovos.has(p.id))];
+        PacientesService.persistirPacientes(novaLista);
+      } catch (e) {}
+    }
+
+    if (autorizacoesParaRestaurar.length > 0) {
+      try {
+        const atuais = carregarAutorizacoesIniciais();
+        const idsNovos = new Set(autorizacoesParaRestaurar.map((a) => a?.id).filter(Boolean));
+        const novaLista = [...autorizacoesParaRestaurar, ...atuais.filter((a) => !idsNovos.has(a.id))];
+        salvarAutorizacoesStorage(novaLista);
+      } catch (e) {}
+    }
 
     setRegistros(DeletedRecordsService.obterRegistrosDeletados());
     mostrarFeedback(`${itensRemovidos.length} registro(s) restaurado(s) com sucesso para as listas ativas!`);
@@ -504,17 +517,17 @@ export const RegistrosDeletadosView: React.FC<RegistrosDeletadosViewProps> = ({
                         onClick={() => {
                           const item = DeletedRecordsService.removerRegistroDaLixeira(reg.id);
                           if (item) {
-                            if (item.tipo === 'paciente') {
+                            if (item.tipo === 'paciente' && item.dadosOriginais) {
                               try {
-                                const pSalvos = localStorage.getItem('mefisa_pacientes_v2');
-                                const listaP = pSalvos ? JSON.parse(pSalvos) : [];
-                                localStorage.setItem('mefisa_pacientes_v2', JSON.stringify([item.dadosOriginais, ...listaP]));
+                                const listaP = PacientesService.obterPacientes();
+                                const semDuplicado = listaP.filter((p) => p.id !== item.dadosOriginais?.id);
+                                PacientesService.persistirPacientes([item.dadosOriginais, ...semDuplicado]);
                               } catch (e) {}
-                            } else if (item.tipo === 'autorizacao') {
+                            } else if (item.tipo === 'autorizacao' && item.dadosOriginais) {
                               try {
-                                const aSalvas = localStorage.getItem('clinica_mefisa_autorizacoes_v2');
-                                const listaA = aSalvas ? JSON.parse(aSalvas) : [];
-                                localStorage.setItem('clinica_mefisa_autorizacoes_v2', JSON.stringify([item.dadosOriginais, ...listaA]));
+                                const listaA = carregarAutorizacoesIniciais();
+                                const semDuplicado = listaA.filter((a) => a.id !== item.dadosOriginais?.id);
+                                salvarAutorizacoesStorage([item.dadosOriginais, ...semDuplicado], item.dadosOriginais);
                               } catch (e) {}
                             } else if (item.tipo === 'faturamento') {
                               try {

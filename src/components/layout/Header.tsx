@@ -18,6 +18,7 @@ import {
   limparNotificacoesAdmAcessoDeletado,
   NotificacaoAcessoDeletado,
 } from '../../services/userService';
+import { CloudSyncService, SyncStatusInfo } from '../../services/cloudSyncService';
 
 interface HeaderProps {
   activeUsuario: Usuario;
@@ -67,10 +68,18 @@ export const Header: React.FC<HeaderProps> = ({
     }
   };
 
+  const [syncStatus, setSyncStatus] = useState<SyncStatusInfo>(() => CloudSyncService.getStatus());
+
   useEffect(() => {
     atualizarNotificacoes();
     const interval = setInterval(atualizarNotificacoes, 3000);
-    return () => clearInterval(interval);
+    const unsubStatus = CloudSyncService.subscribeStatus((st) => {
+      setSyncStatus(st);
+    });
+    return () => {
+      clearInterval(interval);
+      unsubStatus();
+    };
   }, [isAdmin]);
 
   const backupPendenteHoje = isAdmin && ultimoBackupData !== dataHojeBr;
@@ -242,14 +251,58 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         )}
 
-        {/* Status de Sincronização em Nuvem (Firebase) */}
-        <div
-          className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800 select-none"
-          title="Sincronização em tempo real ativa na Nuvem (Firebase Firestore)"
-        >
-          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-          <span className="hidden md:inline">Nuvem Conectada</span>
-        </div>
+        {/* Status Real de Sincronização em Nuvem (Firebase) */}
+        {(() => {
+          const temPendentes = syncStatus.pendentesCount > 0;
+          const isSincronizando = syncStatus.estado === 'sincronizando';
+          const isOffline = syncStatus.estado === 'offline';
+          const isCota = syncStatus.estado === 'cota_excedida';
+          const isErro = syncStatus.estado === 'erro';
+
+          const badgeClasses = isErro
+            ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+            : isCota || isOffline || temPendentes
+              ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+              : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-800';
+
+          const dotClasses = isErro
+            ? 'bg-rose-500'
+            : isCota || isOffline
+              ? 'bg-amber-500'
+              : isSincronizando || temPendentes
+                ? 'bg-amber-500 animate-pulse'
+                : 'bg-emerald-500 animate-pulse';
+
+          const label = isCota
+            ? `Nuvem Pausada${temPendentes ? ` (${syncStatus.pendentesCount} pend.)` : ''}`
+            : isOffline
+              ? `Modo Local${temPendentes ? ` (${syncStatus.pendentesCount} pend.)` : ''}`
+              : isErro
+                ? `Erro na Nuvem${temPendentes ? ` (${syncStatus.pendentesCount})` : ''}`
+                : isSincronizando || temPendentes
+                  ? `Sincronizando${temPendentes ? ` (${syncStatus.pendentesCount})` : '...'}`
+                  : 'Nuvem Conectada';
+
+          const titleText = syncStatus.ultimoErro
+            ? `${syncStatus.ultimoErro} — Clique para tentar sincronizar agora`
+            : syncStatus.ultimaSincronizacao
+              ? `Sincronização em tempo real ativa. Última confirmação: ${new Date(syncStatus.ultimaSincronizacao).toLocaleTimeString('pt-BR')}. Clique para atualizar.`
+              : 'Sincronização em tempo real ativa na Nuvem. Clique para atualizar.';
+
+          return (
+            <button
+              type="button"
+              onClick={() => {
+                CloudSyncService.reconciliarAoRetomarSessao(true).catch(() => {});
+              }}
+              className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${badgeClasses}`}
+              title={titleText}
+            >
+              <span className={`w-2 h-2 rounded-full ${dotClasses}`} />
+              <span className="hidden md:inline">{label}</span>
+            </button>
+          );
+        })()}
 
         {/* Botão de Backup (ADM) / Importar Backup (Demais usuários) */}
         <button

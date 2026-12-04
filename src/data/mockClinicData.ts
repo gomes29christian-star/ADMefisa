@@ -291,8 +291,9 @@ export const salvarPrestadoresStorage = (prestadores: Prestador[]) => {
         try {
           const rawDel = localStorage.getItem(STORAGE_KEY_PRESTADORES_DELETADOS);
           const delArr: string[] = rawDel ? JSON.parse(rawDel) : [];
-          const delSet = new Set([...(Array.isArray(delArr) ? delArr : []), ...removidosNestaAcao]);
-          localStorage.setItem(STORAGE_KEY_PRESTADORES_DELETADOS, JSON.stringify(Array.from(delSet)));
+          const delList = Array.from(new Set([...(Array.isArray(delArr) ? delArr : []), ...removidosNestaAcao]));
+          localStorage.setItem(STORAGE_KEY_PRESTADORES_DELETADOS, JSON.stringify(delList));
+          CloudSyncService.salvarConfiguracaoNuvem('prestadores_deletados', 'PRESTADORES_DELETADOS', delList).catch(() => {});
         } catch {}
       }
 
@@ -340,6 +341,7 @@ export const restaurarPrestadoresDosPacientes = (): {
   // Como foi uma restauração solicitada pelo usuário, limpa a lista de excluídos
   try {
     localStorage.removeItem(STORAGE_KEY_PRESTADORES_DELETADOS);
+    CloudSyncService.salvarConfiguracaoNuvem('prestadores_deletados', 'PRESTADORES_DELETADOS', []).catch(() => {});
   } catch {}
 
   salvarPrestadoresStorage(res.prestadores);

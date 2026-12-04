@@ -28,7 +28,13 @@ import {
   Info,
 } from 'lucide-react';
 import { AutorizacaoV2, StatusAutorizacao, HistoricoStatusAutorizacao } from '../../types/autorizacao';
-import { carregarAutorizacoesIniciais, salvarAutorizacoesStorage, calcularDiasCorridos, registrarAuditoriaAutorizacao } from '../../services/autorizacoesService';
+import {
+  carregarAutorizacoesIniciais,
+  salvarAutorizacoesStorage,
+  calcularDiasCorridos,
+  registrarAuditoriaAutorizacao,
+  filtrarAutorizacoesLista,
+} from '../../services/autorizacoesService';
 import { MOCK_PACIENTES, MOCK_PRESTADORES, MOCK_CONVENIOS, obterPrestadoresStorage } from '../../data/mockClinicData';
 import { DiaSemanaIndice, Prestador, Usuario } from '../../types/clinic';
 import { formatarDataBr, calcularAlinhamentoProximaAutorizacao, sanitizarCbo, contarOcorrenciasDiasNoMes, contarOcorrenciasDiasRestantesNoMes, calcularDatasSessoesAlinhadas } from '../../services/businessRules';
@@ -226,6 +232,28 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
     setFiltroDataInicio('');
     setFiltroDataFim('');
   };
+
+  const limparTodosFiltros = () => {
+    setSecaoAtiva('TODAS');
+    setFiltroStatus('TODOS');
+    setFiltroPeriodo('TODOS');
+    setFiltroResponsavel('TODOS');
+    setFiltroTempo('TODOS');
+    setFiltroAlerta('TODOS');
+    ApenasMinhas(false);
+    setPesquisa('');
+    limparFiltrosColunas();
+  };
+
+  const temAlgumFiltroAtivo =
+    secaoAtiva !== 'TODAS' ||
+    filtroStatus !== 'TODOS' ||
+    filtroResponsavel !== 'TODOS' ||
+    filtroTempo !== 'TODOS' ||
+    filtroAlerta !== 'TODOS' ||
+    apenasMinhas ||
+    Boolean(pesquisa.trim()) ||
+    temFiltroColunaAtivo;
 
   // Modais
   const [isNovoModalAberto, setIsNovoModalAberto] = useState(false);
@@ -1035,92 +1063,41 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
     return true;
   };
 
-  // Filtragem combinada e individual
+  // Filtragem combinada e individual (incluindo secaoAtiva nas dependências para evitar lista travada)
   const autorizacoesFiltradas = useMemo(() => {
-    return autorizacoes.filter((aut) => {
-      // Filtro Status
-      if (filtroStatus !== 'TODOS' && aut.status !== filtroStatus) return false;
-
-      // Filtro Responsável
-      if (filtroResponsavel !== 'TODOS' && aut.responsavel !== filtroResponsavel) return false;
-
-      // Filtro de Seção / Módulo: ABA vs CONVENCIONAL
-      if (secaoAtiva === 'ABA') {
-        const isConv = aut.classificacao === 'CONVENCIONAL' || (aut.procedimento || '').toLowerCase().includes('sessão de');
-        if (isConv) return false;
-      } else if (secaoAtiva === 'CONVENCIONAL') {
-        const isConv = aut.classificacao === 'CONVENCIONAL' || (aut.procedimento || '').toLowerCase().includes('sessão de');
-        if (!isConv) return false;
-      }
-
-      // Filtro Apenas Minhas
-      if (apenasMinhas && aut.responsavel !== usuarioAtual.nome) return false;
-
-      // Filtro Tempo em Análise
-      if (filtroTempo === 'MENOS_7' && (aut.status !== 'EM_ANALISE' || aut.diasEmAnalise >= 7)) return false;
-      if (filtroTempo === 'MAIOR_OU_IGUAL_7' && (aut.status !== 'EM_ANALISE' || aut.diasEmAnalise < 7)) return false;
-
-      // Filtro Alertas (> 7 dias)
-      if (filtroAlerta === 'COM_ALERTA' && !(aut.status === 'EM_ANALISE' && aut.diasEmAnalise > 7)) return false;
-      if (filtroAlerta === 'SEM_ALERTA' && aut.status === 'EM_ANALISE' && aut.diasEmAnalise > 7) return false;
-
-      // Filtro Data Início / Fim (Período)
-      if (filtroDataInicio && aut.dataSolicitacao < filtroDataInicio) return false;
-      if (filtroDataFim && aut.dataSolicitacao > filtroDataFim) return false;
-
-      // Pesquisa Global Rápida
-      if (pesquisa.trim()) {
-        const termo = pesquisa.trim();
-        const matchPaciente = matchTextFilter(aut.pacienteNome, termo);
-        const matchCart = matchTextFilter(aut.carteirinha, termo);
-        const matchProc = matchTextFilter(aut.procedimento, termo);
-        const matchOp = matchTextFilter(aut.operadora, termo);
-        const matchPrest = matchTextFilter(aut.prestador, termo);
-        const matchNum = matchTextFilter(aut.numeroAutorizacao, termo);
-        const matchResp = matchTextFilter(aut.responsavel, termo);
-        const matchData = matchDateFilter(aut.dataSolicitacao, termo) || matchDateFilter(aut.dataAutorizacao, termo);
-
-        if (!matchPaciente && !matchCart && !matchProc && !matchOp && !matchPrest && !matchNum && !matchResp && !matchData) {
-          return false;
-        }
-      }
-
-      // Filtros por Colunas Individuais
-      if (filtrosColunas.paciente) {
-        const matchPac = matchTextFilter(aut.pacienteNome, filtrosColunas.paciente);
-        const matchCart = matchTextFilter(aut.carteirinha, filtrosColunas.paciente);
-        if (!matchPac && !matchCart) return false;
-      }
-
-      if (filtrosColunas.procedimento) {
-        const matchProc = matchTextFilter(aut.procedimento, filtrosColunas.procedimento);
-        const matchOp = matchTextFilter(aut.operadora, filtrosColunas.procedimento);
-        if (!matchProc && !matchOp) return false;
-      }
-
-      if (filtrosColunas.prestador && !matchTextFilter(aut.prestador, filtrosColunas.prestador)) {
-        return false;
-      }
-
-      if (filtrosColunas.solicitacao && !matchDateFilter(aut.dataSolicitacao, filtrosColunas.solicitacao)) {
-        return false;
-      }
-
-      if (filtrosColunas.quantidade && String(aut.quantidadeSolicitada) !== filtrosColunas.quantidade.trim()) {
-        return false;
-      }
-
-      if (filtrosColunas.status && aut.status !== filtrosColunas.status) {
-        return false;
-      }
-
-      if (filtrosColunas.responsavel && !matchTextFilter(aut.responsavel, filtrosColunas.responsavel)) {
-        return false;
-      }
-
-      return true;
+    return filtrarAutorizacoesLista(autorizacoes, {
+      secaoAtiva,
+      filtroStatus,
+      filtroResponsavel,
+      apenasMinhas,
+      filtroTempo,
+      filtroAlerta,
+      pesquisa,
+      filtroDataInicio,
+      filtroDataFim,
+      filtrosColunas,
+      usuarioAtualNome: usuarioAtual?.nome,
     });
-  }, [autorizacoes, filtroStatus, filtroResponsavel, apenasMinhas, filtroTempo, filtroAlerta, pesquisa, filtroDataInicio, filtroDataFim, filtrosColunas, usuarioAtual.nome]);
+  }, [
+    autorizacoes,
+    secaoAtiva,
+    filtroStatus,
+    filtroResponsavel,
+    apenasMinhas,
+    filtroTempo,
+    filtroAlerta,
+    pesquisa,
+    filtroDataInicio,
+    filtroDataFim,
+    filtrosColunas,
+    usuarioAtual?.nome,
+  ]);
+
+  const responsaveisUnicos = useMemo(() => {
+    const base = ['Ana Beatriz', 'Christian Gomes'];
+    const extras = autorizacoes.map((a) => a.responsavel).filter(Boolean);
+    return Array.from(new Set([...base, ...extras]));
+  }, [autorizacoes]);
 
   // Indicadores para o Dashboard/Resumo
   const hojeStr = new Date().toISOString().split('T')[0];
@@ -1594,6 +1571,7 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
             >
               <option value="TODOS">Todos os Status</option>
               <option value="CONCLUIDO">🟢 Concluído</option>
+              <option value="DIGITADA">🔵 Digitada</option>
               <option value="EM_ANALISE">🟡 Em Análise</option>
               <option value="RECUSADO">🔴 Recusado</option>
             </select>
@@ -1633,8 +1611,11 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
               className="w-full px-2.5 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-white font-medium"
             >
               <option value="TODOS">Todos os Responsáveis</option>
-              <option value="Ana Beatriz">Ana Beatriz</option>
-              <option value="Christian Gomes">Christian Gomes</option>
+              {responsaveisUnicos.map((resp) => (
+                <option key={resp} value={resp}>
+                  {resp}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -1660,16 +1641,8 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
 
           <div className="flex items-end">
             <button
-              onClick={() => {
-                setFiltroStatus('TODOS');
-                setFiltroResponsavel('TODOS');
-                setFiltroTempo('TODOS');
-                setFiltroAlerta('TODOS');
-                ApenasMinhas(false);
-                setPesquisa('');
-                limparFiltrosColunas();
-              }}
-              className="w-full px-3 py-1.5 bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-lg font-bold text-xs transition-colors"
+              onClick={limparTodosFiltros}
+              className="w-full px-3 py-1.5 bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-lg font-bold text-xs transition-colors cursor-pointer"
             >
               Limpar Filtros
             </button>
@@ -1790,8 +1763,26 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium">
               {autorizacoesFiltradas.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="p-12 text-center text-slate-400">
-                    Nenhuma autorização encontrada com os filtros selecionados.
+                  <td colSpan={9} className="p-10 text-center text-slate-500 dark:text-slate-400">
+                    {autorizacoes.length > 0 && temAlgumFiltroAtivo ? (
+                      <div className="space-y-3 max-w-md mx-auto">
+                        <div className="text-sm font-bold text-slate-700 dark:text-slate-200">
+                          Existem {autorizacoes.length} autorização(ões) cadastrada(s), mas nenhuma corresponde aos filtros ativos.
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Verifique a seção selecionada ({secaoAtiva}), filtros de status, período ou &quot;Minhas Autorizações&quot;.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={limparTodosFiltros}
+                          className="px-4 py-2 rounded-xl bg-[#002172] hover:bg-[#001752] text-white text-xs font-bold transition-colors cursor-pointer shadow-xs"
+                        >
+                          Exibir Todas as Autorizações ({autorizacoes.length})
+                        </button>
+                      </div>
+                    ) : (
+                      'Nenhuma autorização encontrada com os filtros selecionados.'
+                    )}
                   </td>
                 </tr>
               ) : (
@@ -1867,6 +1858,11 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
                               🟢 Concluído
                             </span>
                           )}
+                          {aut.status === 'DIGITADA' && (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300 w-fit">
+                              🔵 Digitada
+                            </span>
+                          )}
                           {aut.status === 'RECUSADO' && (
                             <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300 w-fit">
                               🔴 Recusado
@@ -1888,8 +1884,15 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
                       </td>
 
                       <td className="p-3">
-                        <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">{aut.responsavel}</div>
-                        <div className="text-[10px] text-slate-400">Última alt: {new Date(aut.ultimaAtualizacao).toLocaleDateString('pt-BR')}</div>
+                        <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">{aut.responsavel || 'Não atribuído'}</div>
+                        <div className="text-[10px] text-slate-400">
+                          Última alt: {(() => {
+                            const d = aut.ultimaAtualizacao ? new Date(aut.ultimaAtualizacao) : null;
+                            return d && !isNaN(d.getTime())
+                              ? d.toLocaleDateString('pt-BR')
+                              : formatarDataBr(aut.dataSolicitacao, showMonthInitials) || '—';
+                          })()}
+                        </div>
                       </td>
 
                       <td className="p-3 text-right">
@@ -2179,11 +2182,12 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
                   <span>Histórico Imutável & Linha do Tempo</span>
                 </h4>
                 <div className="space-y-2">
-                  {autorizacaoDetalhe.historico.map((h, i) => (
+                  {(autorizacaoDetalhe.historico || []).map((h, i) => (
                     <div key={i} className="p-3 bg-slate-50 dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 flex flex-col gap-1">
                       <div className="flex items-center justify-between">
                         <span className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                           {h.novoStatus === 'CONCLUIDO' && '🟢 Concluído'}
+                          {h.novoStatus === 'DIGITADA' && '🔵 Digitada'}
                           {h.novoStatus === 'RECUSADO' && '🔴 Recusado'}
                           {h.novoStatus === 'EM_ANALISE' && '🟡 Em Análise'}
                         </span>

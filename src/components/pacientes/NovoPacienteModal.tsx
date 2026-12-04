@@ -1,18 +1,13 @@
-import React, { useState, useRef } from 'react';
+import React, { useState } from 'react';
 import {
   UserPlus,
   FileText,
   Calendar,
   AlertTriangle,
-  Upload,
-  Printer,
-  Download,
   Shield,
   Check,
   X,
   FileCheck,
-  FileType,
-  Image as ImageIcon,
   Stethoscope,
   Building,
   Search,
@@ -36,14 +31,6 @@ interface NovoPacienteModalProps {
   onFechar: () => void;
   onPacienteCriado: (novoPaciente: Paciente) => void;
   onAbrirPacienteExistente: (paciente: Paciente) => void;
-}
-
-interface FormularioImportadoState {
-  nomeArquivo: string;
-  tipoArquivo: 'pdf' | 'jpeg';
-  tamanhoKb: number;
-  dataEmissao: string;
-  arquivoUrl?: string;
 }
 
 const DIAS_DA_SEMANA_OPCOES = [
@@ -159,9 +146,7 @@ export const NovoPacienteModal: React.FC<NovoPacienteModalProps> = ({
   const [respTelefone, setRespTelefone] = useState('');
   const [respEmail, setRespEmail] = useState('');
 
-  // Formulário do Paciente (IMPORTAÇÃO OBRIGATÓRIA PARA BAIXAR/IMPRIMIR)
-  // Formato é auto-identificado (sem opção de selecionar manualmente)
-  const [formularioImportado, setFormularioImportado] = useState<FormularioImportadoState | null>(null);
+  // Formulário do Paciente (apenas Data de Emissão e Validade de 180 dias)
   const [formDataEmissao, setFormDataEmissao] = useState(new Date().toISOString().slice(0, 10));
 
   // Validação e Duplicidade
@@ -169,98 +154,28 @@ export const NovoPacienteModal: React.FC<NovoPacienteModalProps> = ({
   const [duplicidadeAlerta, setDuplicidadeAlerta] = useState<ResultadoVerificacaoDuplicidadePaciente | null>(null);
   const [salvando, setSalvando] = useState(false);
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
   // REGRA DO FORMULÁRIO: cálculo automático em exatamente 180 dias
   const vencimentoFormularioInfo = calcularVencimentoFormulario(
     formDataEmissao || new Date().toISOString().slice(0, 10)
   );
 
-  /**
-   * Processa o arquivo selecionado ou arrastado
-   * Identifica automaticamente o formato (.pdf ou .jpeg) sem exigir seleção manual
-   */
-  const processarArquivoImportado = (file: File) => {
-    const nome = file.name;
-    const extensao = nome.split('.').pop()?.toLowerCase();
-
-    // Auto-identificação do formato
-    let tipoIdentificado: 'pdf' | 'jpeg' = 'pdf';
-    if (extensao === 'jpeg' || extensao === 'jpg' || file.type.includes('jpeg') || file.type.includes('jpg')) {
-      tipoIdentificado = 'jpeg';
-    } else {
-      tipoIdentificado = 'pdf';
-    }
-
-    const tamanhoKb = Math.round(file.size / 1024) || 320;
-    const url = URL.createObjectURL(file);
-
-    setFormularioImportado({
-      nomeArquivo: nome,
-      tipoArquivo: tipoIdentificado,
-      tamanhoKb,
-      dataEmissao: formDataEmissao,
-      arquivoUrl: url,
-    });
-    setErro('');
-  };
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      processarArquivoImportado(e.target.files[0]);
-    }
-  };
-
-  /**
-   * Importação simulada para agilizar testes no ambiente web
-   */
-  const handleSimularImportacao = (tipo: 'pdf' | 'jpeg') => {
-    const nomeArquivo =
-      tipo === 'pdf'
-        ? `formulario_paciente_${nome ? nome.toLowerCase().replace(/\s+/g, '_') : 'cadastro'}.pdf`
-        : `formulario_paciente_${nome ? nome.toLowerCase().replace(/\s+/g, '_') : 'cadastro'}.jpeg`;
-
-    const blob = new Blob(
-      [tipo === 'pdf' ? '%PDF-1.4 Formulário Mefisa Oficial' : 'JPEG_RAW_DATA_SIMULATED'],
-      { type: tipo === 'pdf' ? 'application/pdf' : 'image/jpeg' }
+  // Mensagem com nome do paciente e nome + código do procedimento selecionado
+  const todosProcsSistema = ProcedimentosService.obterTodos();
+  const procSelecionado =
+    procedimentosSessoesApenas.find((p) => p.descricao === procedimentoPrincipal) ||
+    todosProcsSistema.find(
+      (p) =>
+        p.descricao.toLowerCase().trim() === procedimentoPrincipal.toLowerCase().trim() ||
+        p.codigo === procedimentoPrincipal
     );
-    const url = URL.createObjectURL(blob);
-
-    setFormularioImportado({
-      nomeArquivo,
-      tipoArquivo: tipo,
-      tamanhoKb: tipo === 'pdf' ? 1420 : 890,
-      dataEmissao: formDataEmissao,
-      arquivoUrl: url,
-    });
-    setErro('');
-  };
-
-  /**
-   * Ação de Download — Habilitada SÓ DEPOIS de importar
-   */
-  const handleBaixarFormulario = () => {
-    if (!formularioImportado) return;
-
-    if (formularioImportado.arquivoUrl) {
-      const a = document.createElement('a');
-      a.href = formularioImportado.arquivoUrl;
-      a.download = formularioImportado.nomeArquivo;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-    } else {
-      alert(`Download do arquivo importado "${formularioImportado.nomeArquivo}" iniciado com sucesso.`);
-    }
-  };
-
-  /**
-   * Ação de Impressão — Habilitada SÓ DEPOIS de importar
-   */
-  const handleImprimirFormulario = () => {
-    if (!formularioImportado) return;
-    window.print();
-  };
+  const codigoProcSelecionado = procSelecionado?.codigo
+    ? procSelecionado.codigo.replace(/\D/g, '') || procSelecionado.codigo
+    : '';
+  const nomeProcSelecionado = procSelecionado?.descricao || procedimentoPrincipal || 'Procedimento não selecionado';
+  const procedimentoComCodigo = codigoProcSelecionado
+    ? `${nomeProcSelecionado} (${codigoProcSelecionado})`
+    : nomeProcSelecionado;
+  const mensagemFormularioTivita = `Importe o formulário de ${nome.trim() || 'NOME DO PACIENTE'} do procedimento ${procedimentoComCodigo} da Tivita`;
 
   // Execução do Salvamento
   const executarCriacao = (justificativaDuplicidade?: string) => {
@@ -329,20 +244,16 @@ export const NovoPacienteModal: React.FC<NovoPacienteModalProps> = ({
               },
             ]
           : [],
-        formulario: formularioImportado
+        formulario: formDataEmissao
           ? {
-              nomeArquivo: formularioImportado.nomeArquivo,
-              tipoArquivo: formularioImportado.tipoArquivo,
-              tamanhoKb: formularioImportado.tamanhoKb,
               dataEmissao: formDataEmissao,
               dataVencimento: vencimentoFormularioInfo.dataVencimento,
               statusVencimento: vencimentoFormularioInfo.status,
               diasRestantes: vencimentoFormularioInfo.diasRestantes,
-              baixarUrl: formularioImportado.arquivoUrl,
             }
           : undefined,
         pendenciasQuantidade:
-          formularioImportado && vencimentoFormularioInfo.status === 'VENCIDO' ? 1 : 0,
+          formDataEmissao && vencimentoFormularioInfo.status === 'VENCIDO' ? 1 : 0,
         diaDaSemana: diasDaSemana.join(', '),
         diasDaSemana,
       };
@@ -1167,206 +1078,68 @@ export const NovoPacienteModal: React.FC<NovoPacienteModalProps> = ({
               </div>
             </div>
 
-            {/* SEÇÃO 3: FORMULÁRIO DO PACIENTE (IMPORTAÇÃO + AUTO-IDENTIFICAÇÃO DE FORMATO + SÓ DEPOIS BAIXAR/IMPRIMIR) */}
+            {/* SEÇÃO 3: FORMULÁRIO DO PACIENTE (REGISTRO DE DATA DE EMISSÃO + VALIDADE 180 DIAS + INSTRUÇÃO TIVITA) */}
             <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-200">
                 <div className="flex items-center gap-2">
                   <FileText className="w-4 h-4 text-[#002172]" />
                   <span className="text-xs font-bold text-slate-800">
-                    3. Formulário do Paciente
-                  </span>
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-100 text-[#002172]">
-                    Importe primeiro para baixar/imprimir
+                    3. Formulário do Paciente (Data de Emissão e Validade)
                   </span>
                 </div>
 
-                {/* BOTÕES DE BAIXAR E IMPRIMIR — HABILITADOS SÓ DEPOIS DA IMPORTAÇÃO */}
-                <div className="flex items-center gap-2">
+                {formDataEmissao ? (
                   <button
                     type="button"
-                    disabled={!formularioImportado}
-                    onClick={handleBaixarFormulario}
-                    className={`flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-xl transition-all shadow-2xs ${
-                      formularioImportado
-                        ? 'text-[#002172] bg-white border border-slate-200 hover:bg-blue-50 cursor-pointer'
-                        : 'text-slate-400 bg-slate-100 border border-slate-200 opacity-50 cursor-not-allowed'
-                    }`}
-                    title={
-                      formularioImportado
-                        ? `Baixar ${formularioImportado.nomeArquivo}`
-                        : 'Importe o formulário do paciente primeiro para liberar o download'
-                    }
+                    onClick={() => setFormDataEmissao('')}
+                    className="px-2.5 py-1 text-[11px] font-bold text-slate-600 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors self-start sm:self-auto"
                   >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Baixar Arquivo</span>
+                    Limpar data
                   </button>
-
+                ) : (
                   <button
                     type="button"
-                    disabled={!formularioImportado}
-                    onClick={handleImprimirFormulario}
-                    className={`flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-xl transition-all shadow-2xs ${
-                      formularioImportado
-                        ? 'text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 cursor-pointer'
-                        : 'text-slate-400 bg-slate-100 border border-slate-200 opacity-50 cursor-not-allowed'
-                    }`}
-                    title={
-                      formularioImportado
-                        ? 'Imprimir formulário importado'
-                        : 'Importe o formulário do paciente primeiro para liberar a impressão'
-                    }
+                    onClick={() => setFormDataEmissao(new Date().toISOString().slice(0, 10))}
+                    className="px-2.5 py-1 text-[11px] font-bold text-[#002172] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors self-start sm:self-auto"
                   >
-                    <Printer className="w-3.5 h-3.5" />
-                    <span>Imprimir</span>
+                    Usar data de hoje
                   </button>
-                </div>
+                )}
               </div>
 
-              {/* ÁREA DE IMPORTAÇÃO */}
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".pdf,.jpeg,.jpg,application/pdf,image/jpeg"
-                onChange={handleFileChange}
-                className="hidden"
-              />
+              <div className="p-3 bg-blue-50/80 border border-blue-200 rounded-xl text-xs font-bold text-[#002172]">
+                {mensagemFormularioTivita}
+              </div>
 
-              {!formularioImportado ? (
-                /* Estado: Formulário Ainda Não Importado */
-                <div className="p-4 border-2 border-dashed border-slate-300 rounded-xl bg-white text-center space-y-3">
-                  <div className="w-10 h-10 mx-auto rounded-full bg-blue-50 flex items-center justify-center text-[#002172]">
-                    <Upload className="w-5 h-5" />
-                  </div>
+              <div className="p-3.5 bg-white border border-slate-200 rounded-xl space-y-3 shadow-2xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <h4 className="text-xs font-bold text-slate-800">
-                      Importar Formulário do Paciente
-                    </h4>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      Selecione o arquivo digitalizado (.pdf ou .jpeg). O sistema identificará automaticamente o formato.
-                    </p>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      Data de Emissão do Formulário
+                    </label>
+                    <input
+                      type="date"
+                      value={formDataEmissao}
+                      onChange={(e) => setFormDataEmissao(e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-[#002172]"
+                    />
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="flex items-center gap-1.5 px-4 py-2 bg-[#002172] text-white text-xs font-bold rounded-xl hover:bg-blue-900 transition-colors shadow-2xs"
-                    >
-                      <Upload className="w-3.5 h-3.5 text-[#91CA0C]" />
-                      <span>Selecionar Arquivo para Importar</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleSimularImportacao('pdf')}
-                      className="px-2.5 py-2 text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors border border-slate-200"
-                      title="Simular arquivo em PDF para testes rápidos"
-                    >
-                      + Exemplo .pdf
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSimularImportacao('jpeg')}
-                      className="px-2.5 py-2 text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors border border-slate-200"
-                      title="Simular arquivo em JPEG para testes rápidos"
-                    >
-                      + Exemplo .jpeg
-                    </button>
-                  </div>
-
-                  <div className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2 font-medium">
-                    ⚠️ Atenção: As opções de <strong>Baixar</strong> e <strong>Imprimir</strong> acima permanecerão bloqueadas até que o formulário seja importado.
+                  <div>
+                    <span className="block text-[11px] font-bold text-slate-600 mb-1">
+                      Vencimento (180 Dias)
+                    </span>
+                    <div className="px-2.5 py-1.5 text-xs bg-slate-100 border border-slate-200 rounded-lg font-mono font-bold text-slate-800">
+                      {formDataEmissao
+                        ? formatarDataBr(vencimentoFormularioInfo.dataVencimento, showMonthInitials)
+                        : 'Informe a data de emissão'}
+                    </div>
                   </div>
                 </div>
-              ) : (
-                /* Estado: Formulário Já Importado */
-                <div className="p-3.5 bg-white border border-emerald-300 rounded-xl space-y-3 shadow-2xs">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5">
-                      <div className="p-2 rounded-xl bg-emerald-50 text-emerald-700 shrink-0">
-                        {formularioImportado.tipoArquivo === 'pdf' ? (
-                          <FileCheck className="w-5 h-5" />
-                        ) : (
-                          <ImageIcon className="w-5 h-5" />
-                        )}
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-bold text-slate-900">
-                            {formularioImportado.nomeArquivo}
-                          </span>
-                          <span className="text-[10px] text-slate-500 font-medium">
-                            ({formularioImportado.tamanhoKb} KB)
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-emerald-700 font-semibold mt-0.5 flex items-center gap-1.5">
-                          <span>✓ Formulário importado com sucesso.</span>
-                          <span className="text-slate-400">•</span>
-                          <span className="text-slate-600">Download e Impressão liberados!</span>
-                        </div>
-                      </div>
-                    </div>
 
-                    <div className="flex items-center gap-1.5 self-end sm:self-center">
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="px-2.5 py-1 text-[11px] font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors border border-slate-200"
-                      >
-                        Substituir
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setFormularioImportado(null)}
-                        className="p-1 text-slate-400 hover:text-red-600 rounded-lg transition-colors"
-                        title="Remover formulário importado"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* IDENTIFICAÇÃO AUTOMÁTICA DO FORMATO (SEM DROPDOWN) */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
-                    <div>
-                      <span className="block text-[11px] font-bold text-slate-600 mb-1">
-                        Formato Identificado:
-                      </span>
-                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#002172] text-white text-xs font-bold">
-                        <FileType className="w-3.5 h-3.5 text-[#91CA0C]" />
-                        <span>
-                          {formularioImportado.tipoArquivo === 'pdf'
-                            ? 'DOCUMENTO PDF (.pdf)'
-                            : 'IMAGEM DIGITALIZADA JPEG (.jpeg)'}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                        Data de Emissão do Formulário
-                      </label>
-                      <input
-                        type="date"
-                        value={formDataEmissao}
-                        onChange={(e) => setFormDataEmissao(e.target.value)}
-                        className="w-full px-2.5 py-1 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-[#002172]"
-                      />
-                    </div>
-
-                    <div>
-                      <span className="block text-[11px] font-bold text-slate-600 mb-1">
-                        Vencimento (180 Dias)
-                      </span>
-                      <div className="px-2.5 py-1 text-xs bg-slate-100 border border-slate-200 rounded-lg font-mono font-bold text-slate-800">
-                        {formatarDataBr(vencimentoFormularioInfo.dataVencimento, showMonthInitials)}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Status de Validade */}
+                {formDataEmissao && (
                   <div
-                    className={`p-2 rounded-lg border text-xs flex items-center justify-between ${
+                    className={`p-2.5 rounded-lg border text-xs flex items-center justify-between flex-wrap gap-2 ${
                       vencimentoFormularioInfo.status === 'VENCIDO'
                         ? 'bg-red-50 border-red-200 text-red-800'
                         : vencimentoFormularioInfo.status === 'ALERTA_PROXIMO_VENCIMENTO'
@@ -1377,7 +1150,7 @@ export const NovoPacienteModal: React.FC<NovoPacienteModalProps> = ({
                     <div className="flex items-center gap-1.5">
                       <Calendar className="w-3.5 h-3.5 shrink-0" />
                       <span>
-                        Validade da Importação:{' '}
+                        Validade do Formulário:{' '}
                         <strong>
                           {vencimentoFormularioInfo.diasRestantes >= 0
                             ? `${vencimentoFormularioInfo.diasRestantes} dias restantes`
@@ -1392,8 +1165,8 @@ export const NovoPacienteModal: React.FC<NovoPacienteModalProps> = ({
                       </span>
                     )}
                   </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
 
             {/* Trilha de Auditoria */}

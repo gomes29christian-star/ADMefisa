@@ -61,9 +61,9 @@ export interface HistoricoCarteirinha {
 }
 
 export interface FormularioCadastroPaciente {
-  nomeArquivo: string;
-  tipoArquivo: 'pdf' | 'jpeg';
-  tamanhoKb: number;
+  nomeArquivo?: string;
+  tipoArquivo?: 'pdf' | 'jpeg';
+  tamanhoKb?: number;
   dataEmissao: string; // YYYY-MM-DD
   dataVencimento: string; // Automaticamente 180 dias após dataEmissao
   statusVencimento: 'VALIDO' | 'ALERTA_PROXIMO_VENCIMENTO' | 'VENCIDO';

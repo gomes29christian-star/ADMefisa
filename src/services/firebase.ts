@@ -1,5 +1,13 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  doc,
+  getDocFromServer,
+  Firestore,
+} from 'firebase/firestore';
 import firebaseConfigRaw from '../../firebase-applet-config.json';
 
 export const firebaseConfig = {
@@ -11,6 +19,13 @@ export const firebaseConfig = {
   appId: firebaseConfigRaw.appId,
   measurementId: firebaseConfigRaw.measurementId,
 };
+
+export function getLocalCalendarDateIso(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -80,17 +95,42 @@ export function handleFirestoreError(
 // Inicializa o app Firebase (singleton)
 export const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 
-// Conecta ao Firestore usando o Database ID provisionado
-export const db = firebaseConfigRaw.firestoreDatabaseId
-  ? getFirestore(app, firebaseConfigRaw.firestoreDatabaseId)
-  : getFirestore(app);
+// Conecta ao Firestore usando o Database ID provisionado com cache persistente offline-first
+function createFirestoreInstance(): Firestore {
+  const dbId = firebaseConfigRaw.firestoreDatabaseId || undefined;
+  if (typeof window !== 'undefined' && typeof indexedDB !== 'undefined') {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
+        },
+        dbId
+      );
+    } catch {
+      // Fallback caso já tenha sido inicializado (ex: HMR) ou ambiente restrito
+    }
+  }
+  return dbId ? getFirestore(app, dbId) : getFirestore(app);
+}
+
+export const db: Firestore = createFirestoreInstance();
 
 // Validação de conexão inicial com servidor (conforme especificação da integração)
 export async function testConnection(): Promise<boolean> {
   try {
-    const hojeIso = new Date().toISOString().split('T')[0];
-    if (typeof window !== 'undefined' && localStorage.getItem('mefisa_firestore_quota_exhausted_date') === hojeIso) {
-      return false;
+    const hojeIso = getLocalCalendarDateIso();
+    if (typeof window !== 'undefined') {
+      const quotaDate = localStorage.getItem('mefisa_firestore_quota_exhausted_date');
+      if (quotaDate && quotaDate !== hojeIso) {
+        try {
+          localStorage.removeItem('mefisa_firestore_quota_exhausted_date');
+        } catch {}
+      } else if (quotaDate === hojeIso) {
+        return false;
+      }
     }
     const docRef = doc(db, 'test', 'connection');
     await Promise.race([
@@ -102,7 +142,7 @@ export async function testConnection(): Promise<boolean> {
     const msg = String(error?.message || '');
     const code = String(error?.code || '');
     if (code.includes('resource-exhausted') || msg.includes('resource-exhausted') || msg.includes('Quota limit exceeded')) {
-      const hojeIso = new Date().toISOString().split('T')[0];
+      const hojeIso = getLocalCalendarDateIso();
       try {
         localStorage.setItem('mefisa_firestore_quota_exhausted_date', hojeIso);
       } catch {}

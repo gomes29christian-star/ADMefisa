@@ -298,6 +298,7 @@ export const notificarAdmsTentativaAcessoDeletado = (usrDeletado: UsuarioDeletad
 
   try {
     setStorageItem(STORAGE_KEY_ADM_NOTIFICATIONS, JSON.stringify(atualizadas));
+    CloudSyncService.salvarConfiguracaoNuvem('adm_notif_deleted_access', 'ADM_NOTIF_DELETED_ACCESS', atualizadas.slice(0, 100)).catch(() => {});
   } catch (e) {
     console.error('Erro ao salvar notificação para ADMs:', e);
   }
@@ -333,11 +334,13 @@ export const marcarNotificacaoComoLida = (id: string): void => {
   const atualizadas = notificacoes.map((n) => (n.id === id ? { ...n, lida: true } : n));
   try {
     setStorageItem(STORAGE_KEY_ADM_NOTIFICATIONS, JSON.stringify(atualizadas));
+    CloudSyncService.salvarConfiguracaoNuvem('adm_notif_deleted_access', 'ADM_NOTIF_DELETED_ACCESS', atualizadas.slice(0, 100)).catch(() => {});
   } catch (e) {}
 };
 
 export const limparNotificacoesAdmAcessoDeletado = (): void => {
   try {
     removeStorageItem(STORAGE_KEY_ADM_NOTIFICATIONS);
+    CloudSyncService.salvarConfiguracaoNuvem('adm_notif_deleted_access', 'ADM_NOTIF_DELETED_ACCESS', []).catch(() => {});
   } catch (e) {}
 };
