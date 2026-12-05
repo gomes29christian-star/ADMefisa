@@ -34,9 +34,10 @@ import {
   calcularDiasCorridos,
   registrarAuditoriaAutorizacao,
   filtrarAutorizacoesLista,
+  sincronizarTokenComGuias,
 } from '../../services/autorizacoesService';
 import { MOCK_PACIENTES, MOCK_PRESTADORES, MOCK_CONVENIOS, obterPrestadoresStorage } from '../../data/mockClinicData';
-import { DiaSemanaIndice, Prestador, Usuario } from '../../types/clinic';
+import { DiaSemanaIndice, Prestador, StatusTokenPaciente, Usuario } from '../../types/clinic';
 import { formatarDataBr, calcularAlinhamentoProximaAutorizacao, sanitizarCbo, contarOcorrenciasDiasNoMes, contarOcorrenciasDiasRestantesNoMes, calcularDatasSessoesAlinhadas } from '../../services/businessRules';
 import { useTheme } from '../../context/ThemeContext';
 import { TopScrollTableWrapper } from '../common/TopScrollTableWrapper';
@@ -145,6 +146,7 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
     secaoAtiva: 'TODAS' as 'TODAS' | 'ABA' | 'CONVENCIONAL',
     filtrosColunas: {
       paciente: '',
+      token: '',
       procedimento: '',
       prestador: '',
       solicitacao: '',
@@ -222,6 +224,7 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
   const limparFiltrosColunas = () => {
     setFiltrosColunas({
       paciente: '',
+      token: '',
       procedimento: '',
       prestador: '',
       solicitacao: '',
@@ -267,9 +270,88 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
   const [senhaRes, setSenhaRes] = useState('');
   const [dataValidadeSenhaRes, setDataValidadeSenhaRes] = useState('');
   const [justificativaRes, setJustificativaRes] = useState('');
+  const [tokenRes, setTokenRes] = useState('');
+  const [tokenStatusOpcaoRes, setTokenStatusOpcaoRes] = useState<'V' | 'NV'>('V');
+  const [tokenJustificativaRes, setTokenJustificativaRes] = useState('');
   const [erroRes, setErroRes] = useState('');
 
+  // Modal Rápido de Alteração/Registro de TOKEN na Lista
+  const [modalTokenState, setModalTokenState] = useState<{
+    aberto: boolean;
+    autorizacao: AutorizacaoV2 | null;
+    codigoToken: string;
+    opcaoStatus: 'V' | 'NV';
+    justificativa: string;
+  }>({
+    aberto: false,
+    autorizacao: null,
+    codigoToken: '',
+    opcaoStatus: 'V',
+    justificativa: '',
+  });
+
+  const handleAbrirModalToken = (aut: AutorizacaoV2) => {
+    const isNv = aut.tokenStatus === 'NVJ' || aut.tokenStatus === 'NVNJ';
+    setModalTokenState({
+      aberto: true,
+      autorizacao: aut,
+      codigoToken: aut.token || '',
+      opcaoStatus: isNv ? 'NV' : 'V',
+      justificativa: aut.tokenJustificativa || '',
+    });
+  };
+
+  const handleSalvarStatusTokenModal = () => {
+    if (!modalTokenState.autorizacao) return;
+    const aut = modalTokenState.autorizacao;
+    const novoStatus: StatusTokenPaciente =
+      modalTokenState.opcaoStatus === 'V'
+        ? 'V'
+        : modalTokenState.justificativa.trim()
+        ? 'NVJ'
+        : 'NVNJ';
+    const novaJust = modalTokenState.opcaoStatus === 'NV' ? modalTokenState.justificativa.trim() || undefined : undefined;
+    const novoCodigoToken = modalTokenState.codigoToken.trim() || undefined;
+
+    let autAtualizadaRef: AutorizacaoV2 | undefined;
+    const atualizadas = autorizacoes.map((a) => {
+      if (a.id === aut.id) {
+        autAtualizadaRef = {
+          ...a,
+          token: novoCodigoToken,
+          tokenStatus: novoStatus,
+          tokenJustificativa: novaJust,
+          ultimaAtualizacao: new Date().toISOString(),
+        };
+        return autAtualizadaRef;
+      }
+      return a;
+    });
+
+    setAutorizacoes(atualizadas);
+    salvarAutorizacoesStorage(atualizadas, autAtualizadaRef);
+    sincronizarTokenComGuias(aut.id, novoCodigoToken, novoStatus, novaJust);
+    if (autorizacaoDetalhe && autorizacaoDetalhe.id === aut.id && autAtualizadaRef) {
+      setAutorizacaoDetalhe(autAtualizadaRef);
+    }
+
+    registrarAuditoriaAutorizacao(
+      'AUTHORIZATION_TOKEN_UPDATED',
+      `TOKEN da autorização ${aut.numeroAutorizacao || aut.pacienteNome} atualizado para [${novoCodigoToken || 'Sem código'}] (${novoStatus}).`,
+      usuarioAtual.nome,
+      aut.id,
+      'token',
+      aut.token || '',
+      `${novoCodigoToken || ''} (${novoStatus})`,
+      novaJust || ''
+    );
+
+    setModalTokenState({ aberto: false, autorizacao: null, codigoToken: '', opcaoStatus: 'V', justificativa: '' });
+    setSucessoMsg(`TOKEN da autorização de ${aut.pacienteNome} atualizado com sucesso!`);
+  };
+
   const handleAbrirResultado = (aut: AutorizacaoV2) => {
+    const isNv = aut.tokenStatus === 'NVJ' || aut.tokenStatus === 'NVNJ';
     setAutorizacaoParaResultado(aut);
     setNumAutorizacaoRes(aut.numeroAutorizacao || '');
     setDataAutRes(aut.dataAutorizacao || new Date().toISOString().split('T')[0]);
@@ -277,6 +359,9 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
     setDataValidadeSenhaRes(aut.dataValidadeSenha || '');
     setNovoStatusRes('CONCLUIDO');
     setJustificativaRes('');
+    setTokenRes(aut.token || '');
+    setTokenStatusOpcaoRes(isNv ? 'NV' : 'V');
+    setTokenJustificativaRes(aut.tokenJustificativa || '');
     setErroRes('');
   };
 
@@ -445,6 +530,9 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
   const [novaValidadeSenhaCriacao, setNovaValidadeSenhaCriacao] = useState('');
   const [novoMotivoRecusaCriacao, setNovoMotivoRecusaCriacao] = useState('');
   const [novaObservacoes, setNovaObservacoes] = useState('');
+  const [novoToken, setNovoToken] = useState('');
+  const [novoTokenStatusOpcao, setNovoTokenStatusOpcao] = useState<'V' | 'NV'>('V');
+  const [novoTokenJustificativa, setNovoTokenJustificativa] = useState('');
   const [novoProximaAutorizacao, setNovoProximaAutorizacao] = useState('');
   const [foiEditadoProximaAut, setFoiEditadoProximaAut] = useState(false);
 
@@ -1109,6 +1197,9 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
   const totalRecusado = autorizacoes.filter(a => a.status === 'RECUSADO').length;
   const totalEmAnalise = autorizacoes.filter(a => a.status === 'EM_ANALISE').length;
   const totalAtrasado = autorizacoes.filter(a => a.status === 'EM_ANALISE' && a.diasEmAnalise > 7).length;
+  const autorizacoesComTokenNvnj = autorizacoesFiltradas.filter(
+    (a) => a.tokenStatus === 'NVNJ' || ((a.tokenStatus as any) === 'NV' && !a.tokenJustificativa)
+  );
 
   // Criar nova autorização
   const handleCriarAutorizacao = (e: React.FormEvent) => {
@@ -1179,6 +1270,17 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
       ? novoNumeroGuiaCriacao.trim()
       : `AUT-2026-${Math.floor(1000 + Math.random() * 9000)}`;
 
+    const tokenLimpo = novoToken.trim() || undefined;
+    const tokenJustLimpa = novoTokenStatusOpcao === 'NV' ? novoTokenJustificativa.trim() || undefined : undefined;
+    const tokenStatusCriado: StatusTokenPaciente | undefined =
+      novoTokenStatusOpcao === 'NV'
+        ? tokenJustLimpa
+          ? 'NVJ'
+          : 'NVNJ'
+        : tokenLimpo
+        ? 'V'
+        : undefined;
+
     const novaAut: AutorizacaoV2 = {
       id: `aut-v2-${Date.now()}`,
       numeroAutorizacao: numGuiaFormatado,
@@ -1203,6 +1305,9 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
       responsavel: usuarioAtual.nome,
       ultimaAtualizacao: new Date().toISOString(),
       diasEmAnalise: diasCalculados,
+      token: tokenLimpo,
+      tokenStatus: tokenStatusCriado,
+      tokenJustificativa: tokenJustLimpa,
       historico: [
         {
           id: `hist-${Date.now()}`,
@@ -1224,7 +1329,7 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
 
     const atualizadas = [novaAut, ...autorizacoes];
     setAutorizacoes(atualizadas);
-    salvarAutorizacoesStorage(atualizadas);
+    salvarAutorizacoesStorage(atualizadas, novaAut);
 
     registrarAuditoriaAutorizacao(
       'AUTHORIZATION_CREATED',
@@ -1236,6 +1341,9 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
     setSucessoMsg(`Autorização para ${pacNome} criada com sucesso (${novoStatusCriacao})!`);
     setIsNovoModalAberto(false);
     setNovaObservacoes('');
+    setNovoToken('');
+    setNovoTokenStatusOpcao('V');
+    setNovoTokenJustificativa('');
     setTermoBuscaPaciente('');
     setNovoPacienteNomePersonalizado('');
     setNovoStatusCriacao('EM_ANALISE');
@@ -1306,9 +1414,22 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
       },
     ];
 
+    const tokenResLimpo = tokenRes.trim() || undefined;
+    const tokenJustResLimpa = tokenStatusOpcaoRes === 'NV' ? tokenJustificativaRes.trim() || undefined : undefined;
+    const tinhaTokenAntes = Boolean(autorizacaoParaResultado.token || autorizacaoParaResultado.tokenStatus);
+    const tokenStatusResFinal: StatusTokenPaciente | undefined =
+      tokenStatusOpcaoRes === 'NV'
+        ? tokenJustResLimpa
+          ? 'NVJ'
+          : 'NVNJ'
+        : tokenResLimpo || tinhaTokenAntes
+        ? 'V'
+        : undefined;
+
+    let autAtualizadaRes: AutorizacaoV2 | undefined;
     const atualizadas = autorizacoes.map((a) => {
       if (a.id === autorizacaoParaResultado.id) {
-        return {
+        autAtualizadaRes = {
           ...a,
           status: novoStatusRes,
           numeroAutorizacao: numAutorizacaoRes.trim() || a.numeroAutorizacao,
@@ -1316,12 +1437,16 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
           proximaAutorizacao: novoStatusRes === 'CONCLUIDO' ? proximaDataAlinhada : a.proximaAutorizacao,
           senha: novoStatusRes === 'CONCLUIDO' ? senhaRes.trim() : a.senha,
           dataValidadeSenha: novoStatusRes === 'CONCLUIDO' ? dataValidadeSenhaRes : a.dataValidadeSenha,
+          token: tokenResLimpo,
+          tokenStatus: tokenStatusResFinal,
+          tokenJustificativa: tokenJustResLimpa,
           responsavel: usuarioAtual.nome,
           ultimaAtualizacao: new Date().toISOString(),
           diasEmAnalise: novoStatusRes === 'EM_ANALISE' ? a.diasEmAnalise : 0,
           historico: historicoAtualizado,
           observacoes: justificativaRes ? `${a.observacoes} | ${justificativaRes}` : a.observacoes,
         };
+        return autAtualizadaRes;
       }
       return a;
     });
@@ -1354,7 +1479,13 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
     }
 
     setAutorizacoes(atualizadas);
-    salvarAutorizacoesStorage(atualizadas);
+    salvarAutorizacoesStorage(atualizadas, autAtualizadaRes);
+    sincronizarTokenComGuias(
+      autorizacaoParaResultado.id,
+      tokenResLimpo,
+      tokenStatusResFinal,
+      tokenJustResLimpa
+    );
 
     const acaoAudit =
       novoStatusRes === 'CONCLUIDO'
@@ -1502,6 +1633,31 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
         </div>
       )}
 
+      {/* NOTIFICAÇÃO NO TOPO DA PÁGINA: Autorizações com Token NVNJ (Não Validado / Não Justificado) */}
+      {autorizacoesComTokenNvnj.length > 0 && (
+        <div className="p-4 rounded-2xl bg-rose-950 text-rose-100 border-2 border-rose-600 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in slide-in-from-top-2">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 rounded-xl bg-rose-800 text-amber-300 shrink-0 shadow-xs border border-rose-600">
+              <AlertTriangle className="w-6 h-6 animate-pulse" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h4 className="text-xs font-black text-rose-200 uppercase tracking-wide">
+                  🚨 ALERTA DE TOKEN: {autorizacoesComTokenNvnj.length} AUTORIZAÇÃO(ÕES) COM TOKEN NVNJ (NÃO VALIDADO / NÃO JUSTIFICADO)
+                </h4>
+                <span className="px-2.5 py-0.5 rounded-full bg-rose-700 text-white text-[10px] font-extrabold shadow-2xs">
+                  Recomendado Notificar Responsável
+                </span>
+              </div>
+              <p className="text-xs text-rose-200/90 font-medium mt-0.5">
+                Existe(m) autorização(ões) com Token marcado como Não Validado e sem Justificativa registrada (NVNJ em tom vinho).
+                <strong> Recomenda-se registrar a justificativa ou validar o TOKEN.</strong>
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* DASHBOARD RESUMO SUPERIOR */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <div className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-1">
@@ -1537,7 +1693,7 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
               <input
                 type="text"
-                placeholder="Pesquisar por paciente, carteirinha, procedimento, prestador, nº guia..."
+                placeholder="Pesquisar por paciente, carteirinha, TOKEN, procedimento, prestador, nº guia..."
                 value={pesquisa}
                 onChange={(e) => setPesquisa(e.target.value)}
                 className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-800 dark:text-white focus:outline-[#002172]"
@@ -1680,6 +1836,16 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
                     className="mt-1 w-full px-2 py-1 text-[11px] font-normal lowercase bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-white focus:outline-blue-600"
                   />
                 </th>
+                <th className="p-3 text-center min-w-[125px]">
+                  <div>TOKEN</div>
+                  <input
+                    type="text"
+                    placeholder="Filtrar token..."
+                    value={filtrosColunas.token || ''}
+                    onChange={(e) => setFiltrosColunas({ ...filtrosColunas, token: e.target.value })}
+                    className="mt-1 w-full px-1.5 py-1 text-[11px] font-normal text-center bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-white focus:outline-blue-600"
+                  />
+                </th>
                 <th className="p-3">
                   <div>Procedimento / Operadora</div>
                   <input
@@ -1763,7 +1929,7 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium">
               {autorizacoesFiltradas.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="p-10 text-center text-slate-500 dark:text-slate-400">
+                  <td colSpan={10} className="p-10 text-center text-slate-500 dark:text-slate-400">
                     {autorizacoes.length > 0 && temAlgumFiltroAtivo ? (
                       <div className="space-y-3 max-w-md mx-auto">
                         <div className="text-sm font-bold text-slate-700 dark:text-slate-200">
@@ -1828,6 +1994,57 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
                             <span className="truncate max-w-[240px]">Obs: {aut.observacoes?.trim()}</span>
                           </div>
                         )}
+                      </td>
+
+                      {/* TOKEN */}
+                      <td className="p-3 text-center">
+                        {(() => {
+                          const temRegistro = Boolean(aut.token || aut.tokenStatus);
+                          const statusToken = aut.tokenStatus || (aut.tokenJustificativa ? 'NVJ' : 'V');
+                          const isV = statusToken === 'V';
+                          const isNvj = statusToken === 'NVJ';
+
+                          if (!temRegistro) {
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => handleAbrirModalToken(aut)}
+                                className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-slate-100 hover:bg-blue-50 dark:bg-slate-800 dark:hover:bg-blue-950/60 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-700 transition-colors cursor-pointer"
+                                title="Clique para registrar o código e validação do TOKEN"
+                              >
+                                + Registrar TOKEN
+                              </button>
+                            );
+                          }
+
+                          return (
+                            <div className="flex flex-col items-center justify-center gap-1">
+                              <span className="font-mono text-[10.5px] font-bold text-slate-700 dark:text-slate-300">
+                                {aut.token || '—'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleAbrirModalToken(aut)}
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-black tracking-tight border transition-transform hover:scale-105 cursor-pointer shadow-2xs ${
+                                  isV
+                                    ? 'bg-emerald-600 text-white border-emerald-700'
+                                    : isNvj
+                                    ? 'bg-red-600 text-white border-red-700'
+                                    : 'bg-rose-950 text-rose-200 border-rose-700 ring-1 ring-rose-500 font-black'
+                                }`}
+                                title={
+                                  isV
+                                    ? 'Token Validado (V) - Clique para alterar'
+                                    : isNvj
+                                    ? `Token Não Validado Justificado (NVJ)\nJustificativa: "${aut.tokenJustificativa || 'Informada'}"`
+                                    : '🚨 ALERTA: Token Não Validado e Sem Justificativa (NVNJ) - Clique para alterar ou justificar'
+                                }
+                              >
+                                {isV ? '✓ V' : isNvj ? '✕ NVJ' : '⚠️ NVNJ'}
+                              </button>
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       <td className="p-3">
@@ -2079,6 +2296,80 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
                 </div>
               )}
 
+              {/* TOKEN & Validação */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Código do TOKEN
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Ex: TKN-9821-X"
+                    value={tokenRes}
+                    onChange={(e) => setTokenRes(e.target.value)}
+                    className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl font-mono text-slate-800 dark:text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1 flex items-center justify-between">
+                    <span>Validação do TOKEN</span>
+                    <span className={`text-[10px] px-2 py-0.5 rounded-full font-black text-white ${
+                      tokenStatusOpcaoRes === 'V'
+                        ? 'bg-emerald-600'
+                        : tokenJustificativaRes.trim()
+                        ? 'bg-red-600'
+                        : 'bg-rose-950 text-rose-200 border border-rose-800 font-black'
+                    }`}>
+                      {tokenStatusOpcaoRes === 'V'
+                        ? 'V (VALIDADO)'
+                        : tokenJustificativaRes.trim()
+                        ? 'NVJ'
+                        : 'NVNJ'}
+                    </span>
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setTokenStatusOpcaoRes('V')}
+                      className={`flex-1 py-1.5 px-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                        tokenStatusOpcaoRes === 'V'
+                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      ✓ Validado (V)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTokenStatusOpcaoRes('NV')}
+                      className={`flex-1 py-1.5 px-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                        tokenStatusOpcaoRes === 'NV'
+                          ? 'bg-red-600 text-white border-red-600 shadow-2xs'
+                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      ✕ Não Validado (NV)
+                    </button>
+                  </div>
+                </div>
+
+                {tokenStatusOpcaoRes === 'NV' && (
+                  <div className="sm:col-span-2 space-y-1 animate-in fade-in">
+                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                      Justificativa da Não Validação (Preenchido = NVJ | Vazio = NVNJ):
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Informe a justificativa..."
+                      value={tokenJustificativaRes}
+                      onChange={(e) => setTokenJustificativaRes(e.target.value)}
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-red-300 dark:border-red-800 rounded-xl text-slate-900 dark:text-white"
+                    />
+                  </div>
+                )}
+              </div>
+
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                   {novoStatusRes === 'RECUSADO' ? 'Motivo/Justificativa da Recusa *' : 'Observações / Justificativa'}
@@ -2153,6 +2444,40 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
                 <div>
                   <span className="text-slate-400 block text-[10px] uppercase font-bold">Quantidade</span>
                   <strong className="font-mono">{autorizacaoDetalhe.quantidadeSolicitada} sessões</strong>
+                </div>
+                <div className="col-span-2 sm:col-span-3 pt-2 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <span className="text-slate-400 block text-[10px] uppercase font-bold">TOKEN & Validação</span>
+                    <div className="flex items-center gap-2 mt-0.5">
+                      <strong className="font-mono text-slate-900 dark:text-white">
+                        {autorizacaoDetalhe.token || 'Não registrado'}
+                      </strong>
+                      {(autorizacaoDetalhe.token || autorizacaoDetalhe.tokenStatus) && (() => {
+                        const statusToken = autorizacaoDetalhe.tokenStatus || (autorizacaoDetalhe.tokenJustificativa ? 'NVJ' : 'V');
+                        const isV = statusToken === 'V';
+                        const isNvj = statusToken === 'NVJ';
+                        return (
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-black text-white ${
+                            isV ? 'bg-emerald-600' : isNvj ? 'bg-red-600' : 'bg-rose-950 border border-rose-700'
+                          }`}>
+                            {statusToken}
+                          </span>
+                        );
+                      })()}
+                      {autorizacaoDetalhe.tokenJustificativa && (
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          ({autorizacaoDetalhe.tokenJustificativa})
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleAbrirModalToken(autorizacaoDetalhe)}
+                    className="px-3 py-1.5 rounded-lg bg-[#002172] hover:bg-[#001752] text-white text-[11px] font-bold transition-colors cursor-pointer"
+                  >
+                    Editar TOKEN
+                  </button>
                 </div>
               </div>
 
@@ -2917,6 +3242,80 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
                       />
                     </div>
                   )}
+
+                  {/* TOKEN & Validação */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        🔑 Código do TOKEN
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Ex: TKN-9821-X"
+                        value={novoToken}
+                        onChange={(e) => setNovoToken(e.target.value)}
+                        className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl font-mono text-slate-800 dark:text-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1 flex items-center justify-between">
+                        <span>Validação do TOKEN</span>
+                        <span className={`text-[10px] px-2 py-0.5 rounded-full font-black text-white ${
+                          novoTokenStatusOpcao === 'V'
+                            ? 'bg-emerald-600'
+                            : novoTokenJustificativa.trim()
+                            ? 'bg-red-600'
+                            : 'bg-rose-950 text-rose-200 border border-rose-800 font-black'
+                        }`}>
+                          {novoTokenStatusOpcao === 'V'
+                            ? 'V (VALIDADO)'
+                            : novoTokenJustificativa.trim()
+                            ? 'NVJ (NÃO VALIDADO; JUSTIFICADO)'
+                            : 'NVNJ (NÃO VALIDADO; NÃO JUSTIFICADO)'}
+                        </span>
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setNovoTokenStatusOpcao('V')}
+                          className={`flex-1 py-1.5 px-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                            novoTokenStatusOpcao === 'V'
+                              ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          ✓ Validado (V)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNovoTokenStatusOpcao('NV')}
+                          className={`flex-1 py-1.5 px-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                            novoTokenStatusOpcao === 'NV'
+                              ? 'bg-red-600 text-white border-red-600 shadow-2xs'
+                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          ✕ Não Validado (NV)
+                        </button>
+                      </div>
+                    </div>
+
+                    {novoTokenStatusOpcao === 'NV' && (
+                      <div className="sm:col-span-2 space-y-1 animate-in fade-in">
+                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                          Justificativa da Não Validação (Preenchido = NVJ vermelho | Vazio = NVNJ vinho com alerta):
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Informe a justificativa..."
+                          value={novoTokenJustificativa}
+                          onChange={(e) => setNovoTokenJustificativa(e.target.value)}
+                          className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-red-300 dark:border-red-800 rounded-xl text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -3012,6 +3411,117 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL RÁPIDO: REGISTRAR / EDITAR TOKEN DA AUTORIZAÇÃO */}
+      {modalTokenState.aberto && modalTokenState.autorizacao && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl max-w-md w-full p-5 space-y-4 text-slate-900 dark:text-white">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <span className="p-2 rounded-xl bg-purple-100 dark:bg-purple-950 text-purple-800 dark:text-purple-300 font-bold text-xs">
+                  🔑 TOKEN
+                </span>
+                <div>
+                  <h3 className="font-bold text-sm leading-tight font-['Quicksand']">
+                    TOKEN da Autorização
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {modalTokenState.autorizacao.pacienteNome} · {modalTokenState.autorizacao.procedimento}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalTokenState({ aberto: false, autorizacao: null, codigoToken: '', opcaoStatus: 'V', justificativa: '' })}
+                className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Código do TOKEN
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ex: TKN-9821-X ou digite o código do token..."
+                  value={modalTokenState.codigoToken}
+                  onChange={(e) => setModalTokenState({ ...modalTokenState, codigoToken: e.target.value })}
+                  className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl font-mono text-slate-900 dark:text-white focus:outline-[#002172]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Status da Validação *
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setModalTokenState({ ...modalTokenState, opcaoStatus: 'V' })}
+                    className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
+                      modalTokenState.opcaoStatus === 'V'
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    ✓ VALIDADO (V)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setModalTokenState({ ...modalTokenState, opcaoStatus: 'NV' })}
+                    className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
+                      modalTokenState.opcaoStatus === 'NV'
+                        ? 'bg-red-600 text-white border-red-600 shadow-2xs'
+                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    ✕ NÃO VALIDADO (NV)
+                  </button>
+                </div>
+              </div>
+
+              {modalTokenState.opcaoStatus === 'NV' && (
+                <div className="space-y-1 animate-in fade-in">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Justificativa da Não Validação:
+                  </label>
+                  <textarea
+                    placeholder="Digite a justificativa... (Se deixar em branco, ficará como NVNJ em vinho com alerta)"
+                    value={modalTokenState.justificativa}
+                    onChange={(e) => setModalTokenState({ ...modalTokenState, justificativa: e.target.value })}
+                    rows={3}
+                    className="w-full p-2.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+                  />
+                  <p className="text-[11px] text-slate-500">
+                    • <strong>Com justificativa:</strong> Status vira <span className="text-red-600 font-bold">NVJ (Vermelho)</span>.<br />
+                    • <strong>Sem justificativa:</strong> Status vira <span className="text-rose-400 font-bold">NVNJ (Vinho)</span> e gera alerta na aba.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setModalTokenState({ aberto: false, autorizacao: null, codigoToken: '', opcaoStatus: 'V', justificativa: '' })}
+                className="px-4 py-2 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleSalvarStatusTokenModal}
+                className="px-4 py-2 text-xs font-bold text-white bg-[#002172] hover:bg-[#001752] rounded-xl shadow-2xs cursor-pointer"
+              >
+                Salvar Alteração
+              </button>
+            </div>
           </div>
         </div>
       )}

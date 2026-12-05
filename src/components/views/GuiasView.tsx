@@ -33,7 +33,7 @@ import {
   calcularSessoesSemanaisJanela,
   sanitizarCbo,
 } from '../../services/businessRules';
-import { ValidacaoDuplicidadeGuiaSessao, DiaSemanaIndice, GuiaDigitacao, Usuario, Prestador, ModoAbatimentoFaltas } from '../../types/clinic';
+import { ValidacaoDuplicidadeGuiaSessao, DiaSemanaIndice, GuiaDigitacao, Usuario, Prestador, ModoAbatimentoFaltas, StatusTokenPaciente } from '../../types/clinic';
 import { carregarUsuariosIniciais } from '../../services/userService';
 import { useTheme } from '../../context/ThemeContext';
 import { TopScrollTableWrapper } from '../common/TopScrollTableWrapper';
@@ -53,6 +53,7 @@ import {
   salvarAutorizacoesStorage,
   carregarGuiasIniciais,
   salvarGuiasStorage,
+  sincronizarTokenComAutorizacao,
 } from '../../services/autorizacoesService';
 import { AutorizacaoV2 } from '../../types/autorizacao';
 import { UserFiltersService } from '../../services/userFiltersService';
@@ -159,6 +160,7 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
       classificacao: '',
       numeroGuia: '',
       paciente: '',
+      token: '',
       dataAutorizacao: '',
       dataColocacaoPasta: '',
       pastaDoutora: '',
@@ -245,6 +247,7 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
       classificacao: '',
       numeroGuia: '',
       paciente: '',
+      token: '',
       dataAutorizacao: '',
       dataColocacaoPasta: '',
       pastaDoutora: '',
@@ -302,11 +305,13 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
   }, []);
 
   // Autorizações concluídas vindas do Centro de Controle com sincronização automática
+  const [todasAutorizacoes, setTodasAutorizacoes] = useState<AutorizacaoV2[]>([]);
   const [autorizacoesConcluidas, setAutorizacoesConcluidas] = useState<AutorizacaoV2[]>([]);
 
   useEffect(() => {
     const atualizarAutorizacoes = () => {
       const auts = carregarAutorizacoesIniciais();
+      setTodasAutorizacoes(auts);
       setAutorizacoesConcluidas(auts.filter((a) => a.status === 'CONCLUIDO' || a.status === 'DIGITADA'));
     };
     atualizarAutorizacoes();
@@ -321,6 +326,25 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
       window.removeEventListener('cloud_sync_updated', atualizarAutorizacoes as EventListener);
     };
   }, []);
+
+  const autorizacoesPorId = React.useMemo(() => {
+    const mapa = new Map<string, AutorizacaoV2>();
+    todasAutorizacoes.forEach((a) => mapa.set(a.id, a));
+    return mapa;
+  }, [todasAutorizacoes]);
+
+  const obterInfoTokenGuia = (guia: GuiaDigitacao): {
+    token?: string;
+    tokenStatus?: StatusTokenPaciente;
+    tokenJustificativa?: string;
+  } => {
+    const autVinculada = guia.autorizacaoId ? autorizacoesPorId.get(guia.autorizacaoId) : undefined;
+    const token = guia.token !== undefined ? guia.token : autVinculada?.token;
+    const tokenStatus = guia.tokenStatus !== undefined ? guia.tokenStatus : autVinculada?.tokenStatus;
+    const tokenJustificativa =
+      guia.tokenJustificativa !== undefined ? guia.tokenJustificativa : autVinculada?.tokenJustificativa;
+    return { token, tokenStatus, tokenJustificativa };
+  };
 
   // Guia / Autorização Concluída selecionada para abrir a Aba Lateral (Drawer)
   const [guiaSelecionadaDrawer, setGuiaSelecionadaDrawer] = useState<AutorizacaoV2 | null>(null);
@@ -376,10 +400,81 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
   const [novaAssinada, setNovaAssinada] = useState<'SIM' | 'PARCIAL' | 'NAO'>('SIM');
   const [novoResponsavelColherAssinatura, setNovoResponsavelColherAssinatura] = useState('Ana Beatriz Silveira');
   const [novoStatus, setNovoStatus] = useState<'DIGITADA_FATURADA' | 'AGUARDANDO_RETORNO' | 'AGUARDANDO_DIGITACAO'>('DIGITADA_FATURADA');
+  const [novoTokenGuia, setNovoTokenGuia] = useState('');
+  const [novoTokenStatusOpcaoGuia, setNovoTokenStatusOpcaoGuia] = useState<'V' | 'NV'>('V');
+  const [novoTokenJustificativaGuia, setNovoTokenJustificativaGuia] = useState('');
   const [novasObservacoes, setNovasObservacoes] = useState('');
   const [resultadoDuplicidade, setResultadoDuplicidade] = useState<ValidacaoDuplicidadeGuiaSessao | null>(null);
   const [justificativaDuplicidade, setJustificativaDuplicidade] = useState('');
   const [erroBloqueioProcedimento, setErroBloqueioProcedimento] = useState<string | null>(null);
+
+  // Modal Rápido para Registrar / Editar TOKEN da Guia no Faturamento
+  const [modalTokenGuiaState, setModalTokenGuiaState] = useState<{
+    aberto: boolean;
+    guia: GuiaDigitacao | null;
+    codigoToken: string;
+    opcaoStatus: 'V' | 'NV';
+    justificativa: string;
+  }>({
+    aberto: false,
+    guia: null,
+    codigoToken: '',
+    opcaoStatus: 'V',
+    justificativa: '',
+  });
+
+  const handleAbrirModalTokenGuia = (guia: GuiaDigitacao) => {
+    const info = obterInfoTokenGuia(guia);
+    const isNv = info.tokenStatus === 'NVJ' || info.tokenStatus === 'NVNJ';
+    setModalTokenGuiaState({
+      aberto: true,
+      guia,
+      codigoToken: info.token || '',
+      opcaoStatus: isNv ? 'NV' : 'V',
+      justificativa: info.tokenJustificativa || '',
+    });
+  };
+
+  const handleSalvarModalTokenGuia = () => {
+    if (!modalTokenGuiaState.guia) return;
+    const guiaAlvo = modalTokenGuiaState.guia;
+    const novoCodigo = modalTokenGuiaState.codigoToken.trim() || undefined;
+    const temDadosToken = Boolean(novoCodigo || modalTokenGuiaState.opcaoStatus === 'NV');
+    const novoStatus: StatusTokenPaciente | undefined = temDadosToken
+      ? modalTokenGuiaState.opcaoStatus === 'V'
+        ? 'V'
+        : modalTokenGuiaState.justificativa.trim()
+        ? 'NVJ'
+        : 'NVNJ'
+      : undefined;
+    const novaJust =
+      modalTokenGuiaState.opcaoStatus === 'NV' ? modalTokenGuiaState.justificativa.trim() || undefined : undefined;
+
+    const novasGuias = guias.map((g) =>
+      g.id === guiaAlvo.id
+        ? {
+            ...g,
+            token: novoCodigo,
+            tokenStatus: novoStatus,
+            tokenJustificativa: novaJust,
+          }
+        : g
+    );
+    setGuias(novasGuias);
+    salvarGuiasStorage(novasGuias);
+
+    if (guiaAlvo.autorizacaoId) {
+      sincronizarTokenComAutorizacao(guiaAlvo.autorizacaoId, novoCodigo, novoStatus, novaJust);
+    }
+
+    setModalTokenGuiaState({
+      aberto: false,
+      guia: null,
+      codigoToken: '',
+      opcaoStatus: 'V',
+      justificativa: '',
+    });
+  };
 
   // Estados para edição das datas das sessões no Faturamento (Drawer)
   const [datasSessoesDrawer, setDatasSessoesDrawer] = useState<string[]>([]);
@@ -421,6 +516,7 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
       return a;
     });
     salvarAutorizacoesStorage(autsAtualizadas);
+    setTodasAutorizacoes(autsAtualizadas);
     setAutorizacoesConcluidas(autsAtualizadas.filter((a) => a.status === 'CONCLUIDO' || a.status === 'DIGITADA'));
   };
 
@@ -526,6 +622,9 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
       duplicidadeDetectada: false,
       senha: guiaSelecionadaDrawer.senha,
       dataValidadeSenha: guiaSelecionadaDrawer.dataValidadeSenha,
+      token: guiaSelecionadaDrawer.token,
+      tokenStatus: guiaSelecionadaDrawer.tokenStatus,
+      tokenJustificativa: guiaSelecionadaDrawer.tokenJustificativa,
       assinada: assinadaInput,
       datasSessoes: datasSessoesDrawer,
     };
@@ -551,7 +650,8 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
         : a
     );
     salvarAutorizacoesStorage(autsAtualizadas);
-    setAutorizacoesConcluidas(autsAtualizadas.filter((a) => a.status === 'CONCLUIDO'));
+    setTodasAutorizacoes(autsAtualizadas);
+    setAutorizacoesConcluidas(autsAtualizadas.filter((a) => a.status === 'CONCLUIDO' || a.status === 'DIGITADA'));
 
     setGuiaSelecionadaDrawer(null);
     setNumeroContaInput('');
@@ -1034,10 +1134,14 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
     }
 
     // Busca Global
+    const tokenInfo = obterInfoTokenGuia(guia);
     if (busca.trim()) {
       const matchNum = matchTextFilter(guia.numeroGuia, busca);
       const matchConta = matchTextFilter(guia.numeroConta, busca);
       const matchPac = matchTextFilter(guia.pacienteNome, busca);
+      const matchToken =
+        matchTextFilter(tokenInfo.token || '', busca) ||
+        matchTextFilter(tokenInfo.tokenJustificativa || '', busca);
       const matchPrest = matchTextFilter(guia.prestadorNome, busca);
       const matchPasta = matchTextFilter(guia.pastaDoutora, busca);
       const matchRespPasta = matchTextFilter(guia.responsavelColocacaoPasta, busca);
@@ -1056,6 +1160,7 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
         !matchNum &&
         !matchConta &&
         !matchPac &&
+        !matchToken &&
         !matchPrest &&
         !matchPasta &&
         !matchRespPasta &&
@@ -1093,6 +1198,19 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
 
     if (filtrosColunas.paciente && !matchTextFilter(guia.pacienteNome, filtrosColunas.paciente)) {
       return false;
+    }
+
+    if (filtrosColunas.token) {
+      const statusEfetivo =
+        tokenInfo.tokenStatus || (tokenInfo.tokenJustificativa ? 'NVJ' : tokenInfo.token ? 'V' : '');
+      const matchCod = matchTextFilter(tokenInfo.token || '', filtrosColunas.token);
+      const matchStatus = matchTextFilter(statusEfetivo, filtrosColunas.token);
+      const matchJust = matchTextFilter(tokenInfo.tokenJustificativa || '', filtrosColunas.token);
+      const buscaSemToken =
+        filtrosColunas.token.toLowerCase().includes('sem') ||
+        filtrosColunas.token.toLowerCase().includes('branco');
+      const matchSemToken = buscaSemToken && !tokenInfo.token && !tokenInfo.tokenStatus;
+      if (!matchCod && !matchStatus && !matchJust && !matchSemToken) return false;
     }
 
     if (filtrosColunas.dataAutorizacao) {
@@ -1190,7 +1308,8 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
       aut.pacienteNome.toLowerCase().includes(t) ||
       aut.procedimento.toLowerCase().includes(t) ||
       aut.prestador.toLowerCase().includes(t) ||
-      aut.responsavel.toLowerCase().includes(t)
+      aut.responsavel.toLowerCase().includes(t) ||
+      (aut.token && aut.token.toLowerCase().includes(t))
     );
   });
 
@@ -1230,6 +1349,9 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
     setNovaAssinada('' as any);
     setNovoResponsavelColherAssinatura('');
     setNovoStatus('DIGITADA_FATURADA');
+    setNovoTokenGuia('');
+    setNovoTokenStatusOpcaoGuia('V');
+    setNovoTokenJustificativaGuia('');
     setNovasObservacoes('');
     setResultadoDuplicidade(null);
     setErroBloqueioProcedimento(null);
@@ -1289,6 +1411,15 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
       return;
     }
 
+    const temTokenDigitado = Boolean(novoTokenGuia.trim() || novoTokenStatusOpcaoGuia === 'NV');
+    const tokenStatusCalculado: StatusTokenPaciente | undefined = temTokenDigitado
+      ? novoTokenStatusOpcaoGuia === 'V'
+        ? 'V'
+        : novoTokenJustificativaGuia.trim()
+        ? 'NVJ'
+        : 'NVNJ'
+      : undefined;
+
     const novaGuia: GuiaDigitacao = {
       id: `guia-manual-${Date.now()}`,
       classificacao: novaClassificacao || 'ABA',
@@ -1315,6 +1446,10 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
       status: novoStatus || 'DIGITADA_FATURADA',
       duplicidadeDetectada: false,
       assinada: novaAssinada || undefined,
+      token: novoTokenGuia.trim() || undefined,
+      tokenStatus: tokenStatusCalculado,
+      tokenJustificativa:
+        novoTokenStatusOpcaoGuia === 'NV' ? novoTokenJustificativaGuia.trim() || undefined : undefined,
       observacoes: novasObservacoes.trim() || undefined,
     };
 
@@ -1387,6 +1522,36 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
           )}
         </div>
       </div>
+
+      {/* ALERTA DE TOKEN NVNJ EM FATURAMENTOS / AUTORIZAÇÕES CONCLUÍDAS */}
+      {(() => {
+        const guiasNvnj = guias.filter((g) => obterInfoTokenGuia(g).tokenStatus === 'NVNJ').length;
+        const autsNvnj = autorizacoesConcluidas.filter((a) => a.tokenStatus === 'NVNJ').length;
+        const totalNvnjFaturamento = guiasNvnj + autsNvnj;
+        if (totalNvnjFaturamento === 0) return null;
+        return (
+          <div className="p-4 rounded-2xl bg-rose-950 text-rose-100 border-2 border-rose-600 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in slide-in-from-top-2">
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 rounded-xl bg-rose-800 text-amber-300 shrink-0 shadow-xs border border-rose-600">
+                <AlertTriangle className="w-6 h-6 animate-pulse" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h4 className="text-xs font-black text-rose-200 uppercase tracking-wide">
+                    🚨 ALERTA DE TOKEN: {totalNvnjFaturamento} REGISTRO(S) COM TOKEN NVNJ (NÃO VALIDADO / NÃO JUSTIFICADO)
+                  </h4>
+                  <span className="px-2.5 py-0.5 rounded-full bg-rose-700 text-white text-[10px] font-extrabold shadow-2xs">
+                    Verificar Antes do Faturamento
+                  </span>
+                </div>
+                <p className="text-xs text-rose-200/90 font-medium mt-0.5">
+                  Existem guias ou autorizações concluídas com TOKEN não validado e sem justificativa (NVNJ). Clique no selo do TOKEN na tabela para validar ou justificar.
+                </p>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* SEÇÃO 1: AUTORIZAÇÕES CONCLUÍDAS (SEPARADAS POR DATA DA ÚLTIMA SESSÃO) */}
       <div className="space-y-4">
@@ -1499,6 +1664,38 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
                                 {aut.responsavel}
                               </strong>
                             </div>
+                          </div>
+
+                          {/* Faixa de TOKEN da Autorização */}
+                          <div className="px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-2 text-[11px]">
+                            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase shrink-0">
+                              🔑 TOKEN
+                            </span>
+                            {aut.token || aut.tokenStatus ? (
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="font-mono font-bold text-slate-800 dark:text-slate-200 truncate">
+                                  {aut.token || '—'}
+                                </span>
+                                {(() => {
+                                  const st = aut.tokenStatus || (aut.tokenJustificativa ? 'NVJ' : 'V');
+                                  return (
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[9.5px] font-black shrink-0 ${
+                                        st === 'V'
+                                          ? 'bg-emerald-600 text-white'
+                                          : st === 'NVJ'
+                                          ? 'bg-red-600 text-white'
+                                          : 'bg-rose-950 text-rose-200 border border-rose-600'
+                                      }`}
+                                    >
+                                      {st === 'V' ? '✓ V' : st === 'NVJ' ? '✕ NVJ' : '⚠️ NVNJ'}
+                                    </span>
+                                  );
+                                })()}
+                              </div>
+                            ) : (
+                              <span className="text-[10.5px] text-slate-400 italic">Não registrado</span>
+                            )}
                           </div>
 
                           {/* Controles da Assinatura no próprio Card */}
@@ -1615,6 +1812,38 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
                                 {info.diasAteUltimaSessao} dia(s)
                               </strong>
                             </div>
+                          </div>
+
+                          {/* Faixa de TOKEN da Autorização */}
+                          <div className="px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-2 text-[11px]">
+                            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase shrink-0">
+                              🔑 TOKEN
+                            </span>
+                            {aut.token || aut.tokenStatus ? (
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="font-mono font-bold text-slate-800 dark:text-slate-200 truncate">
+                                  {aut.token || '—'}
+                                </span>
+                                {(() => {
+                                  const st = aut.tokenStatus || (aut.tokenJustificativa ? 'NVJ' : 'V');
+                                  return (
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[9.5px] font-black shrink-0 ${
+                                        st === 'V'
+                                          ? 'bg-emerald-600 text-white'
+                                          : st === 'NVJ'
+                                          ? 'bg-red-600 text-white'
+                                          : 'bg-rose-950 text-rose-200 border border-rose-600'
+                                      }`}
+                                    >
+                                      {st === 'V' ? '✓ V' : st === 'NVJ' ? '✕ NVJ' : '⚠️ NVNJ'}
+                                    </span>
+                                  );
+                                })()}
+                              </div>
+                            ) : (
+                              <span className="text-[10.5px] text-slate-400 italic">Não registrado</span>
+                            )}
                           </div>
 
                           {/* Controles da Assinatura */}
@@ -1811,6 +2040,18 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
                   />
                 </th>
 
+                {/* Coluna TOKEN */}
+                <th className="p-3 text-center min-w-[125px]">
+                  <div>TOKEN</div>
+                  <input
+                    type="text"
+                    placeholder="Filtrar token..."
+                    value={filtrosColunas.token || ''}
+                    onChange={(e) => setFiltrosColunas({ ...filtrosColunas, token: e.target.value })}
+                    className="mt-1 w-full px-1.5 py-1 text-[10px] font-normal text-center bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-white focus:outline-blue-600"
+                  />
+                </th>
+
                 {/* Coluna 4: Data da Autorização */}
                 <th className="p-3">
                   <div>4. Data Autorização</div>
@@ -1965,13 +2206,14 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {guiasFiltradas.length === 0 ? (
                 <tr>
-                  <td colSpan={14} className="p-12 text-center text-slate-400">
+                  <td colSpan={15} className="p-12 text-center text-slate-400">
                     Nenhuma guia faturada encontrada.
                   </td>
                 </tr>
               ) : (
                 guiasFiltradas.map((guia) => {
                   const isAssinadaSim = guia.assinada === 'SIM';
+                  const tokenGuia = obterInfoTokenGuia(guia);
                   return (
                     <tr
                       key={guia.id}
@@ -2048,6 +2290,57 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
                             guia.convenioNome
                           )}
                         </div>
+                      </td>
+
+                      {/* TOKEN */}
+                      <td className="p-3 text-center">
+                        {(() => {
+                          const temRegistro = Boolean(tokenGuia.token || tokenGuia.tokenStatus);
+                          const statusToken = tokenGuia.tokenStatus || (tokenGuia.tokenJustificativa ? 'NVJ' : 'V');
+                          const isV = statusToken === 'V';
+                          const isNvj = statusToken === 'NVJ';
+
+                          if (!temRegistro) {
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => handleAbrirModalTokenGuia(guia)}
+                                className="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-100 hover:bg-blue-50 dark:bg-slate-800 dark:hover:bg-blue-950/60 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-700 transition-colors cursor-pointer"
+                                title="Clique para registrar o TOKEN desta guia"
+                              >
+                                + Registrar TOKEN
+                              </button>
+                            );
+                          }
+
+                          return (
+                            <div className="flex flex-col items-center justify-center gap-1">
+                              <span className="font-mono text-[10.5px] font-bold text-slate-700 dark:text-slate-300">
+                                {tokenGuia.token || '—'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleAbrirModalTokenGuia(guia)}
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-black tracking-tight border transition-transform hover:scale-105 cursor-pointer shadow-2xs ${
+                                  isV
+                                    ? 'bg-emerald-600 text-white border-emerald-700'
+                                    : isNvj
+                                    ? 'bg-red-600 text-white border-red-700'
+                                    : 'bg-rose-950 text-rose-200 border-rose-700 ring-1 ring-rose-500 font-black'
+                                }`}
+                                title={
+                                  isV
+                                    ? 'Token Validado (V) - Clique para editar'
+                                    : isNvj
+                                    ? `Token Não Validado Justificado (NVJ)\nJustificativa: "${tokenGuia.tokenJustificativa || 'Informada'}"`
+                                    : '🚨 ALERTA: Token Não Validado e Sem Justificativa (NVNJ) - Clique para editar ou justificar'
+                                }
+                              >
+                                {isV ? '✓ V' : isNvj ? '✕ NVJ' : '⚠️ NVNJ'}
+                              </button>
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       {/* 4. Data da Autorização */}
@@ -2296,6 +2589,49 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
                   >
                     {copiadoChave === 'senha' ? <Check className="w-3.5 h-3.5 text-[#91CA0C]" /> : <Copy className="w-3.5 h-3.5" />}
                     <span>{copiadoChave === 'senha' ? 'Copiado!' : 'Copiar'}</span>
+                  </button>
+                </div>
+
+                {/* TOKEN da Autorização */}
+                <div className="p-3 bg-slate-50 dark:bg-slate-800 rounded-xl border flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-bold text-slate-400 uppercase">TOKEN &amp; Validação</span>
+                    <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                      <span className="font-mono font-bold text-slate-900 dark:text-white text-sm">
+                        {guiaSelecionadaDrawer.token || 'N/A'}
+                      </span>
+                      {(guiaSelecionadaDrawer.token || guiaSelecionadaDrawer.tokenStatus) && (() => {
+                        const st =
+                          guiaSelecionadaDrawer.tokenStatus ||
+                          (guiaSelecionadaDrawer.tokenJustificativa ? 'NVJ' : 'V');
+                        return (
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
+                              st === 'V'
+                                ? 'bg-emerald-600 text-white'
+                                : st === 'NVJ'
+                                ? 'bg-red-600 text-white'
+                                : 'bg-rose-950 text-rose-200 border border-rose-600'
+                            }`}
+                          >
+                            {st === 'V' ? '✓ V' : st === 'NVJ' ? '✕ NVJ' : '⚠️ NVNJ'}
+                          </span>
+                        );
+                      })()}
+                    </div>
+                    {guiaSelecionadaDrawer.tokenJustificativa && (
+                      <div className="text-[11px] text-rose-600 dark:text-rose-300 mt-0.5">
+                        Justificativa: {guiaSelecionadaDrawer.tokenJustificativa}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    onClick={() => handleCopiar1Clique(guiaSelecionadaDrawer.token || '', 'token')}
+                    disabled={!guiaSelecionadaDrawer.token}
+                    className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#002172] disabled:opacity-40 text-white font-bold text-[11px] hover:bg-[#001752] transition-colors shrink-0"
+                  >
+                    {copiadoChave === 'token' ? <Check className="w-3.5 h-3.5 text-[#91CA0C]" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiadoChave === 'token' ? 'Copiado!' : 'Copiar'}</span>
                   </button>
                 </div>
 
@@ -3233,6 +3569,64 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
                     />
                   </div>
                 </div>
+
+                {/* TOKEN da Guia (Opcional) */}
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        🔑 TOKEN (Opcional)
+                      </label>
+                      <input
+                        type="text"
+                        value={novoTokenGuia}
+                        onChange={(e) => setNovoTokenGuia(e.target.value)}
+                        placeholder="Ex: TKN-9821-X"
+                        className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-950/70 border border-slate-300 dark:border-slate-700 rounded-xl font-mono text-slate-900 dark:text-white font-bold focus:border-[#002172] dark:focus:border-blue-500 outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        Validação do TOKEN
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setNovoTokenStatusOpcaoGuia('V')}
+                          className={`py-2 px-2 rounded-xl text-[11px] font-extrabold border transition-all cursor-pointer ${
+                            novoTokenStatusOpcaoGuia === 'V'
+                              ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                              : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          ✓ V
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNovoTokenStatusOpcaoGuia('NV')}
+                          className={`py-2 px-2 rounded-xl text-[11px] font-extrabold border transition-all cursor-pointer ${
+                            novoTokenStatusOpcaoGuia === 'NV'
+                              ? 'bg-red-600 text-white border-red-600 shadow-2xs'
+                              : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          ✕ NV
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  {novoTokenStatusOpcaoGuia === 'NV' && (
+                    <div>
+                      <input
+                        type="text"
+                        value={novoTokenJustificativaGuia}
+                        onChange={(e) => setNovoTokenJustificativaGuia(e.target.value)}
+                        placeholder="Justificativa do TOKEN não validado (se vazio, ficará NVNJ)"
+                        className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-950/70 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:border-[#002172] outline-none"
+                      />
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Bloco 2: Convênio, Procedimento & Prestadores */}
@@ -3861,6 +4255,135 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
         isOpen={modalProcedimentosAberto}
         onClose={() => setModalProcedimentosAberto(false)}
       />
+
+      {/* MODAL RÁPIDO: REGISTRAR / EDITAR TOKEN DA GUIA NO FATURAMENTO */}
+      {modalTokenGuiaState.aberto && modalTokenGuiaState.guia && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl max-w-md w-full p-5 space-y-4 text-slate-900 dark:text-white">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <span className="p-2 rounded-xl bg-purple-100 dark:bg-purple-950 text-purple-800 dark:text-purple-300 font-bold text-xs">
+                  🔑 TOKEN
+                </span>
+                <div>
+                  <h3 className="font-bold text-sm leading-tight font-['Quicksand']">
+                    TOKEN do Faturamento
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {modalTokenGuiaState.guia.pacienteNome} · {modalTokenGuiaState.guia.numeroGuia || 'Sem nº guia'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setModalTokenGuiaState({
+                    aberto: false,
+                    guia: null,
+                    codigoToken: '',
+                    opcaoStatus: 'V',
+                    justificativa: '',
+                  })
+                }
+                className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Código do TOKEN
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ex: TKN-9821-X ou deixe vazio para limpar..."
+                  value={modalTokenGuiaState.codigoToken}
+                  onChange={(e) => setModalTokenGuiaState({ ...modalTokenGuiaState, codigoToken: e.target.value })}
+                  className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl font-mono text-slate-900 dark:text-white focus:outline-[#002172]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Status da Validação *
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setModalTokenGuiaState({ ...modalTokenGuiaState, opcaoStatus: 'V' })}
+                    className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
+                      modalTokenGuiaState.opcaoStatus === 'V'
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    ✓ VALIDADO (V)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setModalTokenGuiaState({ ...modalTokenGuiaState, opcaoStatus: 'NV' })}
+                    className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
+                      modalTokenGuiaState.opcaoStatus === 'NV'
+                        ? 'bg-red-600 text-white border-red-600 shadow-2xs'
+                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    ✕ NÃO VALIDADO (NV)
+                  </button>
+                </div>
+              </div>
+
+              {modalTokenGuiaState.opcaoStatus === 'NV' && (
+                <div className="space-y-1 animate-in fade-in">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Justificativa da Não Validação:
+                  </label>
+                  <textarea
+                    placeholder="Digite a justificativa... (Se deixar em branco, ficará como NVNJ em vinho com alerta)"
+                    value={modalTokenGuiaState.justificativa}
+                    onChange={(e) =>
+                      setModalTokenGuiaState({ ...modalTokenGuiaState, justificativa: e.target.value })
+                    }
+                    rows={3}
+                    className="w-full p-2.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+                  />
+                  <p className="text-[11px] text-slate-500">
+                    • <strong>Com justificativa:</strong> Status vira <span className="text-red-600 font-bold">NVJ (Vermelho)</span>.<br />
+                    • <strong>Sem justificativa:</strong> Status vira <span className="text-rose-400 font-bold">NVNJ (Vinho)</span> e gera alerta na aba.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() =>
+                  setModalTokenGuiaState({
+                    aberto: false,
+                    guia: null,
+                    codigoToken: '',
+                    opcaoStatus: 'V',
+                    justificativa: '',
+                  })
+                }
+                className="px-4 py-2 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleSalvarModalTokenGuia}
+                className="px-4 py-2 text-xs font-bold text-white bg-[#002172] hover:bg-[#001752] rounded-xl shadow-2xs cursor-pointer"
+              >
+                Salvar Alteração
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -1429,7 +1429,7 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
               </div>
 
               {/* Informações do Módulo Convencional (se aplicável ou preenchido) */}
-              <div className="pt-2 border-t border-slate-200/80 grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs bg-purple-50/50 dark:bg-purple-950/30 p-2.5 rounded-xl">
+              <div className="pt-2 border-t border-slate-200/80 grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs bg-purple-50/50 dark:bg-purple-950/30 p-2.5 rounded-xl">
                 <div>
                   <span className="text-slate-500 block text-[10px]">Classificação</span>
                   <span className="font-extrabold text-purple-900 dark:text-purple-200">
@@ -1441,34 +1441,6 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
                   <span className="font-bold text-slate-800 dark:text-slate-200">
                     {paciente.polos?.join(', ') || paciente.polo || 'M1'}
                   </span>
-                </div>
-                <div>
-                  <span className="text-slate-500 block text-[10px]">TOKEN & Status</span>
-                  <div className="flex items-center gap-1 mt-0.5">
-                    <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
-                      {paciente.token || '—'}
-                    </span>
-                    {(() => {
-                      const statusToken = paciente.tokenStatus || (paciente.tokenJustificativa ? 'NVJ' : 'V');
-                      const isV = statusToken === 'V';
-                      const isNvj = statusToken === 'NVJ';
-
-                      return (
-                        <span
-                          className={`px-1.5 py-0.2 rounded text-[9px] font-black ${
-                            isV
-                              ? 'bg-emerald-600 text-white'
-                              : isNvj
-                              ? 'bg-red-600 text-white'
-                              : 'bg-rose-950 text-rose-200 border border-rose-700'
-                          }`}
-                          title={paciente.tokenJustificativa ? `Justificativa: ${paciente.tokenJustificativa}` : undefined}
-                        >
-                          {isV ? 'V' : isNvj ? 'NVJ' : 'NVNJ'}
-                        </span>
-                      );
-                    })()}
-                  </div>
                 </div>
                 <div>
                   <span className="text-slate-500 block text-[10px]">Duração Sessão</span>

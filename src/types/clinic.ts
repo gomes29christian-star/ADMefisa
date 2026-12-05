@@ -272,6 +272,9 @@ export interface GuiaDigitacao {
   assinada?: 'SIM' | 'PARCIAL' | 'NAO';
   responsavelColherAssinatura?: string;
   datasSessoes?: string[];
+  token?: string;
+  tokenStatus?: StatusTokenPaciente;
+  tokenJustificativa?: string;
 }
 
 export interface AnaliseConvenio {

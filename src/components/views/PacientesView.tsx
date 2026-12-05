@@ -195,7 +195,7 @@ const MultiSelectDateFilter: React.FC<MultiSelectDateFilterProps> = ({
     </div>
   );
 };
-import { Paciente, Usuario, StatusPaciente, FiltroPacientesUsuario, StatusTokenPaciente, StatusImpressaoPaciente } from '../../types/clinic';
+import { Paciente, Usuario, StatusPaciente, FiltroPacientesUsuario, StatusImpressaoPaciente } from '../../types/clinic';
 import {
   PacientesService,
   mascararCpf,
@@ -451,7 +451,6 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
       nome: '',
       procedimento: '',
       carteirinha: '',
-      token: '',
       impresso: '',
       polo: '',
       semanas: '',
@@ -554,61 +553,6 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
         novoStatus === 'IMPRIMIDO' ? 'IMPRIMIDO' : 'A IMPRIMIR'
       } com sucesso!`
     );
-    setTimeout(() => setNotificacaoSucesso(null), 3000);
-  };
-
-  // Modal Rápido de Alteração de Status do Token
-  const [modalTokenState, setModalTokenState] = useState<{
-    aberto: boolean;
-    paciente: Paciente | null;
-    codigoToken: string;
-    opcaoStatus: 'V' | 'NV';
-    justificativa: string;
-  }>({
-    aberto: false,
-    paciente: null,
-    codigoToken: '',
-    opcaoStatus: 'V',
-    justificativa: '',
-  });
-
-  const handleAbrirModalToken = (pac: Paciente) => {
-    const isNv = pac.tokenStatus === 'NVJ' || pac.tokenStatus === 'NVNJ';
-    setModalTokenState({
-      aberto: true,
-      paciente: pac,
-      codigoToken: pac.token || '',
-      opcaoStatus: isNv ? 'NV' : 'V',
-      justificativa: pac.tokenJustificativa || '',
-    });
-  };
-
-  const handleSalvarStatusTokenModal = () => {
-    if (!modalTokenState.paciente) return;
-    const pac = modalTokenState.paciente;
-    const novoStatus: StatusTokenPaciente =
-      modalTokenState.opcaoStatus === 'V'
-        ? 'V'
-        : modalTokenState.justificativa.trim()
-        ? 'NVJ'
-        : 'NVNJ';
-    const novaJust = modalTokenState.opcaoStatus === 'NV' ? modalTokenState.justificativa.trim() || undefined : undefined;
-    const novoCodigoToken = modalTokenState.codigoToken.trim();
-
-    const { paciente: pacAtualizado } = PacientesService.atualizarPaciente(
-      pac.id,
-      {
-        token: novoCodigoToken || undefined,
-        tokenStatus: novoStatus,
-        tokenJustificativa: novaJust,
-      },
-      usuarioAtual,
-      `Atualização do Token [${novoCodigoToken}] e status [${novoStatus}]`
-    );
-
-    setPacientes((prev) => prev.map((p) => (p.id === pac.id ? pacAtualizado : p)));
-    setModalTokenState({ aberto: false, paciente: null, codigoToken: '', opcaoStatus: 'V', justificativa: '' });
-    setNotificacaoSucesso(`Token do paciente ${pac.nome} atualizado com sucesso!`);
     setTimeout(() => setNotificacaoSucesso(null), 3000);
   };
 
@@ -719,12 +663,6 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
     if (filtrosColunas.carteirinha && !matchTextFilter(p.carteirinhaAtual || p.carteirinha, filtrosColunas.carteirinha)) {
       return false;
     }
-    if (filtrosColunas.token) {
-      const matchToken = matchTextFilter(p.token || '', filtrosColunas.token);
-      const matchStatus = matchTextFilter(p.tokenStatus || 'V', filtrosColunas.token);
-      const matchJust = matchTextFilter(p.tokenJustificativa || '', filtrosColunas.token);
-      if (!matchToken && !matchStatus && !matchJust) return false;
-    }
     if (filtrosColunas.impresso) {
       const term = filtrosColunas.impresso.trim().toLowerCase();
       const statusTexto = p.statusImpressao === 'IMPRIMIDO' ? 'imprimido' : 'a imprimir';
@@ -811,7 +749,6 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
       nome: '',
       procedimento: '',
       carteirinha: '',
-      token: '',
       impresso: '',
       polo: '',
       semanas: '',
@@ -883,11 +820,6 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
   // Verificação de formulários vencidos (Alerta de Urgência)
   const pacientesComFormularioVencido = pacientes.filter(isFormularioVencido);
 
-  // Verificação de Tokens NVNJ (Não Validado / Não Justificado)
-  const pacientesComTokenNvnj = pacientesFiltrados.filter(
-    (p) => p.tokenStatus === 'NVNJ' || ((p.tokenStatus as any) === 'NV' && !p.tokenJustificativa)
-  );
-
   const getStatusBadge = (status: StatusPaciente | string) => {
     switch (status) {
       case 'ATIVO':
@@ -936,31 +868,6 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
           >
             {filtros.formularioVencidoApenas ? 'Mostrar Todos os Pacientes' : 'Filtrar Pacientes Afetados'}
           </button>
-        </div>
-      )}
-
-      {/* NOTIFICAÇÃO NO TOPO DA PÁGINA: Pacientes com Token NVNJ (Não Validado / Não Justificado) */}
-      {pacientesComTokenNvnj.length > 0 && (
-        <div className="p-4 rounded-2xl bg-rose-950 text-rose-100 border-2 border-rose-600 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in slide-in-from-top-2">
-          <div className="flex items-center gap-3">
-            <div className="p-2.5 rounded-xl bg-rose-800 text-amber-300 shrink-0 shadow-xs border border-rose-600">
-              <AlertTriangle className="w-6 h-6 animate-pulse" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <h4 className="text-xs font-black text-rose-200 uppercase tracking-wide">
-                  🚨 ALERTA DE TOKEN: {pacientesComTokenNvnj.length} PACIENTE(S) COM TOKEN NVNJ (NÃO VALIDADO / NÃO JUSTIFICADO)
-                </h4>
-                <span className="px-2.5 py-0.5 rounded-full bg-rose-700 text-white text-[10px] font-extrabold shadow-2xs">
-                  Recomendado Notificar Responsável
-                </span>
-              </div>
-              <p className="text-xs text-rose-200/90 font-medium mt-0.5">
-                Existe(m) paciente(s) com Token marcado como Não Validado e sem Justificativa registrada (NVNJ em tom vinho).
-                <strong> Recomenda-se notificar imediatamente o responsável pelo paciente.</strong>
-              </p>
-            </div>
-          </div>
         </div>
       )}
 
@@ -1243,17 +1150,6 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                   className="mt-1 w-full px-2 py-1 text-[11px] font-normal bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-white focus:outline-blue-600"
                 />
               </th>
-              {/* TOKEN */}
-              <th className="py-3 px-4 font-bold text-slate-900 dark:text-white text-center min-w-[110px]">
-                <div>TOKEN</div>
-                <input
-                  type="text"
-                  placeholder="Filtrar token..."
-                  value={filtrosColunas.token}
-                  onChange={(e) => setFiltrosColunas({ ...filtrosColunas, token: e.target.value })}
-                  className="mt-1 w-full px-1 py-1 text-[11px] font-normal text-center bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-white focus:outline-blue-600"
-                />
-              </th>
               {/* IMPRESSO? */}
               <th className="py-3 px-4 font-bold text-slate-900 dark:text-white text-center min-w-[115px]">
                 <div>IMPRESSO?</div>
@@ -1529,45 +1425,6 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                         {carteirinhaExibicao}
                       </td>
 
-                      {/* TOKEN Status Badge */}
-                      <td className="py-3 px-4 text-center" onClick={(e) => e.stopPropagation()}>
-                        {(() => {
-                          const tCode = pac.token || '—';
-                          const statusToken = pac.tokenStatus || (pac.tokenJustificativa ? 'NVJ' : 'V');
-                          const isV = statusToken === 'V';
-                          const isNvj = statusToken === 'NVJ';
-                          const isNvnj = statusToken === 'NVNJ';
-
-                          return (
-                            <div className="flex flex-col items-center justify-center gap-1">
-                              <span className="font-mono text-[10.5px] font-bold text-slate-700 dark:text-slate-300">
-                                {tCode}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => handleAbrirModalToken(pac)}
-                                className={`px-2 py-0.5 rounded-md text-[10px] font-black tracking-tight border transition-transform hover:scale-105 cursor-pointer shadow-2xs ${
-                                  isV
-                                    ? 'bg-emerald-600 text-white border-emerald-700'
-                                    : isNvj
-                                    ? 'bg-red-600 text-white border-red-700'
-                                    : 'bg-rose-950 text-rose-200 border-rose-700 ring-1 ring-rose-500 font-black'
-                                }`}
-                                title={
-                                  isV
-                                    ? 'Token Validado (V) - Clique para alterar'
-                                    : isNvj
-                                    ? `Token Não Validado Justificado (NVJ)\nJustificativa: "${pac.tokenJustificativa || 'Informada'}"`
-                                    : '🚨 ALERTA: Token Não Validado e Sem Justificativa (NVNJ) - Clique para alterar ou justificar'
-                                }
-                              >
-                                {isV ? '✓ V' : isNvj ? '✕ NVJ' : '⚠️ NVNJ'}
-                              </button>
-                            </div>
-                          );
-                        })()}
-                      </td>
-
                       {/* IMPRESSO? Status Badge com Troca Rápida com 1-Clique */}
                       <td className="py-3 px-4 text-center" onClick={(e) => e.stopPropagation()}>
                         <button
@@ -1753,7 +1610,7 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
               ) : (
                 /* Estado Vazio */
                 <tr>
-                  <td colSpan={12} className="py-12 text-center">
+                  <td colSpan={13} className="py-12 text-center">
                     <div className="max-w-xs mx-auto space-y-2">
                       <div className="p-3 bg-slate-100 rounded-2xl w-12 h-12 flex items-center justify-center mx-auto text-slate-400">
                         <Search className="w-6 h-6" />
@@ -1995,118 +1852,6 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Confirmar Mover para Lixeira</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal Rápido de Alteração de Status do Token */}
-      {modalTokenState.aberto && modalTokenState.paciente && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl max-w-md w-full p-5 space-y-4 text-slate-900 dark:text-white">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
-              <div className="flex items-center gap-2">
-                <span className="p-2 rounded-xl bg-purple-100 dark:bg-purple-950 text-purple-800 dark:text-purple-300 font-bold text-xs">
-                  🔑 TOKEN
-                </span>
-                <div>
-                  <h3 className="font-bold text-sm leading-tight font-['Quicksand']">
-                    Validação do Token do Paciente
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {modalTokenState.paciente.nome}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setModalTokenState({ aberto: false, paciente: null, codigoToken: '', opcaoStatus: 'V', justificativa: '' })}
-                className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              {/* Código do TOKEN */}
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Código do TOKEN
-                </label>
-                <input
-                  type="text"
-                  placeholder="Ex: TKN-9821-X ou digite o código do token..."
-                  value={modalTokenState.codigoToken}
-                  onChange={(e) => setModalTokenState({ ...modalTokenState, codigoToken: e.target.value })}
-                  className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl font-mono text-slate-900 dark:text-white focus:outline-[#002172]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Status da Validação *
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setModalTokenState({ ...modalTokenState, opcaoStatus: 'V' })}
-                    className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
-                      modalTokenState.opcaoStatus === 'V'
-                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                    }`}
-                  >
-                    ✓ VALIDADO (V)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setModalTokenState({ ...modalTokenState, opcaoStatus: 'NV' })}
-                    className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
-                      modalTokenState.opcaoStatus === 'NV'
-                        ? 'bg-red-600 text-white border-red-600 shadow-2xs'
-                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                    }`}
-                  >
-                    ✕ NÃO VALIDADO (NV)
-                  </button>
-                </div>
-              </div>
-
-              {modalTokenState.opcaoStatus === 'NV' && (
-                <div className="space-y-1 animate-in fade-in">
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                    Justificativa da Não Validação:
-                  </label>
-                  <textarea
-                    placeholder="Digite a justificativa... (Se deixar em branco, ficará como NVNJ em vinho com alerta para notificar responsável)"
-                    value={modalTokenState.justificativa}
-                    onChange={(e) => setModalTokenState({ ...modalTokenState, justificativa: e.target.value })}
-                    rows={3}
-                    className="w-full p-2.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
-                  />
-                  <p className="text-[11px] text-slate-500">
-                    • <strong>Com justificativa:</strong> Status vira <span className="text-red-600 font-bold">NVJ (Vermelho)</span>.<br />
-                    • <strong>Sem justificativa:</strong> Status vira <span className="text-rose-400 font-bold">NVNJ (Vinho)</span> e gera alerta na aba.
-                  </p>
-                </div>
-              )}
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => setModalTokenState({ aberto: false, paciente: null, codigoToken: '', opcaoStatus: 'V', justificativa: '' })}
-                className="px-4 py-2 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleSalvarStatusTokenModal}
-                className="px-4 py-2 text-xs font-bold text-white bg-[#002172] hover:bg-[#001752] rounded-xl shadow-2xs cursor-pointer"
-              >
-                Salvar Alteração
               </button>
             </div>
           </div>

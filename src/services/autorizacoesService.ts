@@ -1,5 +1,5 @@
 import { AutorizacaoV2, HistoricoStatusAutorizacao, StatusAutorizacao } from '../types/autorizacao';
-import { GuiaDigitacao } from '../types/clinic';
+import { GuiaDigitacao, StatusTokenPaciente } from '../types/clinic';
 import { MOCK_AUDITORIA } from '../data/mockClinicData';
 import { CloudSyncService } from './cloudSyncService';
 import { validarEManterDatasCustomizadas } from './procedimentosPacienteService';
@@ -32,6 +32,7 @@ export interface FiltroAutorizacoesListaParams {
   filtroDataFim: string;
   filtrosColunas: {
     paciente: string;
+    token?: string;
     procedimento: string;
     prestador: string;
     solicitacao: string;
@@ -108,6 +109,9 @@ export const filtrarAutorizacoesLista = (
       const termo = pesquisa.trim();
       const matchPaciente = matchTextFilter(aut.pacienteNome, termo);
       const matchCart = matchTextFilter(aut.carteirinha, termo);
+      const matchToken =
+        matchTextFilter(aut.token, termo) ||
+        matchTextFilter(aut.tokenJustificativa, termo);
       const matchProc = matchTextFilter(aut.procedimento, termo);
       const matchOp = matchTextFilter(aut.operadora, termo);
       const matchPrest = matchTextFilter(aut.prestador, termo);
@@ -115,7 +119,7 @@ export const filtrarAutorizacoesLista = (
       const matchResp = matchTextFilter(aut.responsavel, termo);
       const matchData = matchDateFilter(aut.dataSolicitacao, termo) || matchDateFilter(aut.dataAutorizacao, termo);
 
-      if (!matchPaciente && !matchCart && !matchProc && !matchOp && !matchPrest && !matchNum && !matchResp && !matchData) {
+      if (!matchPaciente && !matchCart && !matchToken && !matchProc && !matchOp && !matchPrest && !matchNum && !matchResp && !matchData) {
         return false;
       }
     }
@@ -124,6 +128,19 @@ export const filtrarAutorizacoesLista = (
       const matchPac = matchTextFilter(aut.pacienteNome, filtrosColunas.paciente);
       const matchCart = matchTextFilter(aut.carteirinha, filtrosColunas.paciente);
       if (!matchPac && !matchCart) return false;
+    }
+
+    if (filtrosColunas.token) {
+      const tokenStatusEfetivo =
+        aut.tokenStatus || (aut.tokenJustificativa ? 'NVJ' : aut.token ? 'V' : '');
+      const matchCodigo = matchTextFilter(aut.token || '', filtrosColunas.token);
+      const matchStatusToken = matchTextFilter(tokenStatusEfetivo, filtrosColunas.token);
+      const matchJust = matchTextFilter(aut.tokenJustificativa || '', filtrosColunas.token);
+      const buscaSemToken =
+        filtrosColunas.token.toLowerCase().includes('sem') ||
+        filtrosColunas.token.toLowerCase().includes('branco');
+      const matchSemToken = buscaSemToken && !aut.token && !aut.tokenStatus;
+      if (!matchCodigo && !matchStatusToken && !matchJust && !matchSemToken) return false;
     }
 
     if (filtrosColunas.procedimento) {
@@ -595,6 +612,77 @@ export const salvarAutorizacoesStorage = (autorizacoes: AutorizacaoV2[], autoriz
     }
   } catch (e) {
     console.error('Erro ao salvar autorizações no localStorage', e);
+  }
+};
+
+export const sincronizarTokenComGuias = (
+  autorizacaoId: string,
+  token?: string,
+  tokenStatus?: StatusTokenPaciente,
+  tokenJustificativa?: string
+) => {
+  try {
+    if (!autorizacaoId || typeof window === 'undefined' || !window.localStorage) return;
+    const raw = localStorage.getItem(STORAGE_KEY_GUIAS_FATURAMENTO);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return;
+
+    let alterou = false;
+    const atualizadas: GuiaDigitacao[] = parsed.map((g: GuiaDigitacao) => {
+      if (g.autorizacaoId === autorizacaoId) {
+        alterou = true;
+        return {
+          ...g,
+          token,
+          tokenStatus,
+          tokenJustificativa,
+        };
+      }
+      return g;
+    });
+
+    if (alterou) {
+      salvarGuiasStorage(atualizadas);
+    }
+  } catch (e) {
+    console.error('Erro ao sincronizar TOKEN da autorização com guias de faturamento', e);
+  }
+};
+
+export const sincronizarTokenComAutorizacao = (
+  autorizacaoId: string,
+  token?: string,
+  tokenStatus?: StatusTokenPaciente,
+  tokenJustificativa?: string
+) => {
+  try {
+    if (!autorizacaoId || typeof window === 'undefined' || !window.localStorage) return;
+    const raw = localStorage.getItem(STORAGE_KEY_AUTORIZACOES);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return;
+
+    let autAlterada: AutorizacaoV2 | undefined;
+    const atualizadas: AutorizacaoV2[] = parsed.map((a: AutorizacaoV2) => {
+      if (a.id === autorizacaoId) {
+        autAlterada = {
+          ...a,
+          token,
+          tokenStatus,
+          tokenJustificativa,
+          ultimaAtualizacao: new Date().toISOString(),
+        };
+        return autAlterada;
+      }
+      return a;
+    });
+
+    if (autAlterada) {
+      salvarAutorizacoesStorage(atualizadas, autAlterada);
+    }
+  } catch (e) {
+    console.error('Erro ao sincronizar TOKEN da guia com autorização', e);
   }
 };
 

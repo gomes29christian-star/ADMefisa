@@ -48,7 +48,10 @@
         "dataSolicitacao": { "type": "string" },
         "dataValidade": { "type": "string" },
         "sessoesTotais": { "type": "number" },
-        "sessoesUtilizadas": { "type": "number" }
+        "sessoesUtilizadas": { "type": "number" },
+        "token": { "type": "string" },
+        "tokenStatus": { "type": "string" },
+        "tokenJustificativa": { "type": "string" }
       },
       "required": ["id", "pacienteNome", "status"]
     },
@@ -63,7 +66,10 @@
         "convenio": { "type": "string" },
         "status": { "type": "string" },
         "valor": { "type": "number" },
-        "dataEmissao": { "type": "string" }
+        "dataEmissao": { "type": "string" },
+        "token": { "type": "string" },
+        "tokenStatus": { "type": "string" },
+        "tokenJustificativa": { "type": "string" }
       },
       "required": ["id", "numeroGuia"]
     },

@@ -1,3 +1,5 @@
+import { StatusTokenPaciente } from './clinic';
+
 export type StatusAutorizacao = 'CONCLUIDO' | 'RECUSADO' | 'EM_ANALISE' | 'DIGITADA';
 
 export interface HistoricoStatusAutorizacao {
@@ -48,6 +50,8 @@ export interface AutorizacaoV2 {
   classificacao?: 'ABA' | 'CONVENCIONAL';
   polos?: Array<'M1' | 'M2' | 'ON' | 'Polo 1' | 'Polo 2' | 'Polo ON'>;
   token?: string;
+  tokenStatus?: StatusTokenPaciente;
+  tokenJustificativa?: string;
   duracaoSessao?: '30MIN' | '1H';
   cid?: string;
 }
