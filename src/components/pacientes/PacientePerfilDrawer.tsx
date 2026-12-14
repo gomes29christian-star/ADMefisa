@@ -29,13 +29,22 @@ import {
   Building2,
   FileSpreadsheet,
 } from 'lucide-react';
-import { Paciente, PapelUsuario, EventoAuditoria, FormularioCadastroPaciente, Prestador } from '../../types/clinic';
+import {
+  Paciente,
+  PapelUsuario,
+  EventoAuditoria,
+  FormularioCadastroPaciente,
+  PrazoValidadeFormulario,
+  Prestador,
+} from '../../types/clinic';
 import {
   PacientesService,
   mascararCpf,
   mascararCarteirinha,
   calcularVencimentoFormulario,
   converterDataParaIso,
+  PRAZOS_VALIDADE_FORMULARIO,
+  obterInfoPrazoFormulario,
 } from '../../services/pacientesService';
 import { EditarPacienteModal } from './EditarPacienteModal';
 import { TrocarCarteirinhaModal } from './TrocarCarteirinhaModal';
@@ -77,6 +86,7 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
     if (pacienteProp) {
       setPaciente(pacienteProp);
       setDataEmissaoDrawer(pacienteProp.formulario?.dataEmissao || '');
+      setPrazoFormularioDrawer(pacienteProp.formulario?.prazoValidade || '6_MESES');
     }
   }, [pacienteProp]);
 
@@ -85,6 +95,7 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
       if (e.detail && (e.detail.id === pacienteProp.id || e.detail.nome === pacienteProp.nome)) {
         setPaciente(e.detail);
         setDataEmissaoDrawer(e.detail.formulario?.dataEmissao || '');
+        setPrazoFormularioDrawer(e.detail.formulario?.prazoValidade || '6_MESES');
       }
     };
     window.addEventListener('pacientes_updated', handlePacientesUpdated as EventListener);
@@ -127,15 +138,39 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
   const [dataEmissaoDrawer, setDataEmissaoDrawer] = useState<string>(
     paciente.formulario?.dataEmissao || ''
   );
+  const [prazoFormularioDrawer, setPrazoFormularioDrawer] = useState<PrazoValidadeFormulario>(
+    paciente.formulario?.prazoValidade || '6_MESES'
+  );
 
-  const handleAtualizarDataEmissao = (novaData: string) => {
+  const prazoAtivoFormulario: PrazoValidadeFormulario =
+    paciente.formulario?.prazoValidade || prazoFormularioDrawer || '6_MESES';
+  const prazoAtivoInfo = obterInfoPrazoFormulario(prazoAtivoFormulario);
+
+  const formularioLiveInfo = paciente.formulario?.dataEmissao
+    ? calcularVencimentoFormulario(paciente.formulario.dataEmissao, undefined, prazoAtivoFormulario)
+    : paciente.formulario
+    ? {
+        dataVencimento: paciente.formulario.dataVencimento,
+        diasRestantes: paciente.formulario.diasRestantes ?? 0,
+        status: paciente.formulario.statusVencimento,
+        alertaUrgenteEmpregados: paciente.formulario.statusVencimento === 'VENCIDO',
+        prazoValidade: prazoAtivoFormulario,
+        prazoDias: prazoAtivoInfo.dias,
+      }
+    : null;
+
+  const handleAtualizarFormulario = (novaData: string, novoPrazo: PrazoValidadeFormulario) => {
     setDataEmissaoDrawer(novaData);
+    setPrazoFormularioDrawer(novoPrazo);
     if (!novaData) return;
 
-    const vencimentoInfo = calcularVencimentoFormulario(novaData);
+    const prazoInfo = obterInfoPrazoFormulario(novoPrazo);
+    const vencimentoInfo = calcularVencimentoFormulario(novaData, undefined, novoPrazo);
     const formularioAtualizado: FormularioCadastroPaciente = {
+      ...(paciente.formulario || {}),
       dataEmissao: novaData,
       dataVencimento: vencimentoInfo.dataVencimento,
+      prazoValidade: vencimentoInfo.prazoValidade,
       statusVencimento: vencimentoInfo.status,
       diasRestantes: vencimentoInfo.diasRestantes,
     };
@@ -147,13 +182,25 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
         pendenciasQuantidade: vencimentoInfo.status === 'VENCIDO' ? 1 : 0,
       },
       usuarioAtual,
-      `Registro/atualização da data de emissão do formulário para ${novaData}`
+      `Atualização do formulário: emissão ${novaData}, validade ${prazoInfo.label}`
     );
 
     notificarAlteracao(
       atualizado,
-      `Data de emissão registrada para ${formatarDataBr(novaData, showMonthInitials)} (Vencimento em 180 dias: ${formatarDataBr(vencimentoInfo.dataVencimento, showMonthInitials)}).`
+      `Emissão registrada para ${formatarDataBr(novaData, showMonthInitials)} (Validade ${prazoInfo.label}: ${formatarDataBr(vencimentoInfo.dataVencimento, showMonthInitials)}).`
     );
+  };
+
+  const handleAtualizarDataEmissao = (novaData: string) => {
+    handleAtualizarFormulario(novaData, prazoAtivoFormulario);
+  };
+
+  const handleAtualizarPrazoFormulario = (novoPrazo: PrazoValidadeFormulario) => {
+    setPrazoFormularioDrawer(novoPrazo);
+    const dataAtual = paciente.formulario?.dataEmissao || dataEmissaoDrawer;
+    if (dataAtual) {
+      handleAtualizarFormulario(dataAtual, novoPrazo);
+    }
   };
 
   const handleLimparDataEmissao = () => {
@@ -485,12 +532,12 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
           )}
 
           {/* Banner de Urgência de Formulário Vencido */}
-          {paciente.formulario?.statusVencimento === 'VENCIDO' && (
+          {formularioLiveInfo?.status === 'VENCIDO' && (
             <div className="bg-red-500 text-white px-6 py-2.5 flex items-center justify-between text-xs font-bold animate-pulse shrink-0">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-white" />
                 <span>
-                  ⚠️ URGÊNCIA ADMINISTRATIVA: Formulário cadastral vencido há mais de 180 dias!
+                  ⚠️ URGÊNCIA ADMINISTRATIVA: Formulário cadastral vencido (validade de {prazoAtivoInfo.label})!
                 </span>
               </div>
               <span className="text-[11px] underline">
@@ -907,17 +954,17 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
                           </span>
                         </div>
 
-                        {paciente.formulario?.statusVencimento === 'VENCIDO' ? (
+                        {formularioLiveInfo?.status === 'VENCIDO' ? (
                           <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-red-600 text-white self-start sm:self-auto">
-                            Vencido ({paciente.formulario.diasRestantes} dias)
+                            Vencido ({formularioLiveInfo.diasRestantes} dias)
                           </span>
-                        ) : paciente.formulario?.statusVencimento === 'ALERTA_PROXIMO_VENCIMENTO' ? (
+                        ) : formularioLiveInfo?.status === 'ALERTA_PROXIMO_VENCIMENTO' ? (
                           <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-white self-start sm:self-auto">
-                            Vence em {paciente.formulario.diasRestantes} dias
+                            Vence em {formularioLiveInfo.diasRestantes} dias
                           </span>
-                        ) : paciente.formulario ? (
+                        ) : formularioLiveInfo ? (
                           <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 self-start sm:self-auto">
-                            ✓ Válido ({paciente.formulario.diasRestantes} dias)
+                            ✓ Válido ({formularioLiveInfo.diasRestantes} dias)
                           </span>
                         ) : (
                           <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300 self-start sm:self-auto">
@@ -930,9 +977,9 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
                         {mensagemFormularioTivita}
                       </div>
 
-                      <div className="p-3 bg-white dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between flex-wrap gap-3 text-xs">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-bold text-slate-600 dark:text-slate-300">Data de Emissão:</span>
+                      <div className="p-3.5 bg-white dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5 text-xs">
+                        <div className="flex items-center gap-2.5 flex-wrap">
+                          <span className="font-bold text-slate-700 dark:text-slate-200">Registrar Data de Emissão:</span>
                           <input
                             type="date"
                             value={paciente.formulario?.dataEmissao || dataEmissaoDrawer || ''}
@@ -941,17 +988,55 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
                           />
                         </div>
 
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {paciente.formulario ? (
-                            <span>
-                              Vencimento (180 dias):{' '}
-                              <strong className="font-mono text-slate-800 dark:text-slate-200">
-                                {formatarDataBr(paciente.formulario.dataVencimento, showMonthInitials)}
-                              </strong>{' '}
-                              ({paciente.formulario.diasRestantes} dias restantes)
-                            </span>
+                        <div className="flex items-center gap-2.5 flex-wrap">
+                          <span className="font-bold text-slate-700 dark:text-slate-200">Período do Vencimento:</span>
+                          <select
+                            value={prazoAtivoFormulario}
+                            onChange={(e) => handleAtualizarPrazoFormulario(e.target.value as PrazoValidadeFormulario)}
+                            className="px-2.5 py-1 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg font-bold text-slate-800 dark:text-white cursor-pointer"
+                          >
+                            {Object.values(PRAZOS_VALIDADE_FORMULARIO).map((op) => (
+                              <option key={op.id} value={op.id}>
+                                {op.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="flex items-center gap-2.5 flex-wrap">
+                          <span className="font-bold text-slate-700 dark:text-slate-200">Validade:</span>
+                          {formularioLiveInfo ? (
+                            <strong className="font-mono text-xs font-extrabold text-slate-900 dark:text-white">
+                              {formatarDataBr(formularioLiveInfo.dataVencimento, showMonthInitials)}
+                            </strong>
                           ) : (
-                            <span>Informe a data de emissão para calcular a validade (180 dias)</span>
+                            <span className="font-mono text-xs font-bold text-slate-400 dark:text-slate-400">(dd/mm/aaaa)</span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2.5 flex-wrap">
+                          <span className="font-bold text-slate-700 dark:text-slate-200">Dias até o Vencimento:</span>
+                          {formularioLiveInfo ? (
+                            formularioLiveInfo.status === 'VENCIDO' ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-red-600 text-white">
+                                <AlertTriangle className="w-3 h-3" />
+                                Vencido ({formularioLiveInfo.diasRestantes} dias)
+                              </span>
+                            ) : formularioLiveInfo.status === 'ALERTA_PROXIMO_VENCIMENTO' ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500 text-white">
+                                <Clock className="w-3 h-3" />
+                                {formularioLiveInfo.diasRestantes} {formularioLiveInfo.diasRestantes === 1 ? 'dia restante' : 'dias restantes'}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-600 text-white">
+                                <CheckCircle2 className="w-3 h-3" />
+                                {formularioLiveInfo.diasRestantes} dias restantes
+                              </span>
+                            )
+                          ) : (
+                            <span className="text-xs font-medium text-slate-400 dark:text-slate-400">
+                              Aguardando data de emissão
+                            </span>
                           )}
                         </div>
                       </div>
@@ -1140,19 +1225,19 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
                             <FileText className="w-3.5 h-3.5 text-emerald-600" />
                             <span>5. Formulário do Paciente</span>
                           </span>
-                          {paciente.formulario && (
+                          {formularioLiveInfo && (
                             <span
                               className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                                paciente.formulario.statusVencimento === 'VENCIDO'
+                                formularioLiveInfo.status === 'VENCIDO'
                                   ? 'bg-red-600 text-white'
-                                  : paciente.formulario.statusVencimento === 'ALERTA_PROXIMO_VENCIMENTO'
+                                  : formularioLiveInfo.status === 'ALERTA_PROXIMO_VENCIMENTO'
                                   ? 'bg-amber-500 text-white'
                                   : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
                               }`}
                             >
-                              {paciente.formulario.statusVencimento === 'VENCIDO'
-                                ? `Vencido (${paciente.formulario.diasRestantes}d)`
-                                : `Válido (${paciente.formulario.diasRestantes}d)`}
+                              {formularioLiveInfo.status === 'VENCIDO'
+                                ? `Vencido (${formularioLiveInfo.diasRestantes}d)`
+                                : `Válido (${formularioLiveInfo.diasRestantes}d)`}
                             </span>
                           )}
                         </div>
@@ -1184,8 +1269,8 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
                         <div className="p-2.5 bg-white dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 font-mono font-extrabold text-base text-slate-900 dark:text-white flex items-center justify-between">
                           <span>{dataEmissaoFormularioBr}</span>
                           <span className="text-[11px] font-sans font-normal text-slate-400">
-                            {paciente.formulario
-                              ? `Vencimento: ${formatarDataBr(paciente.formulario.dataVencimento, showMonthInitials)}`
+                            {formularioLiveInfo
+                              ? `Vencimento (${prazoAtivoInfo.labelCurto}): ${formatarDataBr(formularioLiveInfo.dataVencimento, showMonthInitials)}`
                               : 'dd/mm/aaaa'}
                           </span>
                         </div>
@@ -1558,7 +1643,7 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
               </div>
             </div>
 
-            {/* 3. DOCUMENTO & FORMULÁRIO (DATA DE EMISSÃO + VALIDADE 180 DIAS + INSTRUÇÃO TIVITA) */}
+            {/* 3. DOCUMENTO & FORMULÁRIO (DATA DE EMISSÃO + VALIDADE SELECIONÁVEL + INSTRUÇÃO TIVITA) */}
             <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -1583,68 +1668,79 @@ export const PacientePerfilDrawer: React.FC<PacientePerfilDrawerProps> = ({
                 {mensagemFormularioTivita}
               </div>
 
-              {paciente.formulario ? (
-                <div
-                  className={`p-3.5 rounded-xl border space-y-3 ${
-                    paciente.formulario.statusVencimento === 'VENCIDO'
+              <div
+                className={`p-4 rounded-xl border space-y-3 text-xs ${
+                  paciente.formulario && formularioLiveInfo
+                    ? formularioLiveInfo.status === 'VENCIDO'
                       ? 'border-red-300 bg-red-50/60 dark:bg-red-950/30 dark:border-red-800'
-                      : paciente.formulario.statusVencimento === 'ALERTA_PROXIMO_VENCIMENTO'
+                      : formularioLiveInfo.status === 'ALERTA_PROXIMO_VENCIMENTO'
                       ? 'border-amber-300 bg-amber-50/60 dark:bg-amber-950/30 dark:border-amber-800'
                       : 'border-emerald-200 bg-emerald-50/40 dark:bg-emerald-950/30 dark:border-emerald-800'
-                  }`}
-                >
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div className="text-[11px] text-slate-700 dark:text-slate-200 flex items-center gap-2 flex-wrap">
-                      <span className="font-bold">Data de Emissão:</span>
-                      <input
-                        type="date"
-                        value={paciente.formulario.dataEmissao}
-                        onChange={(e) => handleAtualizarDataEmissao(e.target.value)}
-                        className="px-2.5 py-1 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-bold text-slate-800 dark:text-white transition-colors cursor-pointer"
-                      />
-                      <span>•</span>
-                      <span>
-                        Vencimento (180 dias):{' '}
-                        <strong className="font-mono">{formatarDataBr(paciente.formulario.dataVencimento, showMonthInitials)}</strong>
-                      </span>
-                    </div>
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <span className="font-bold text-slate-700 dark:text-slate-200">Registrar Data de Emissão:</span>
+                  <input
+                    type="date"
+                    value={paciente.formulario?.dataEmissao || dataEmissaoDrawer}
+                    onChange={(e) => handleAtualizarDataEmissao(e.target.value)}
+                    className="px-2.5 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg font-bold text-slate-800 dark:text-white transition-colors cursor-pointer"
+                  />
+                </div>
 
-                    <div className="text-right">
-                      {paciente.formulario.statusVencimento === 'VENCIDO' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-red-600 text-white">
-                          <AlertTriangle className="w-3.5 h-3.5" />
-                          Vencido ({paciente.formulario.diasRestantes} dias)
-                        </span>
-                      ) : paciente.formulario.statusVencimento === 'ALERTA_PROXIMO_VENCIMENTO' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-500 text-white">
-                          <Clock className="w-3.5 h-3.5" />
-                          Vence em {paciente.formulario.diasRestantes} dias
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-600 text-white">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Válido ({paciente.formulario.diasRestantes} dias)
-                        </span>
-                      )}
-                    </div>
-                  </div>
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <span className="font-bold text-slate-700 dark:text-slate-200">Período do Vencimento:</span>
+                  <select
+                    value={paciente.formulario && formularioLiveInfo ? prazoAtivoFormulario : prazoFormularioDrawer}
+                    onChange={(e) => handleAtualizarPrazoFormulario(e.target.value as PrazoValidadeFormulario)}
+                    className="px-2.5 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg font-bold text-slate-800 dark:text-white transition-colors cursor-pointer"
+                  >
+                    {Object.values(PRAZOS_VALIDADE_FORMULARIO).map((op) => (
+                      <option key={op.id} value={op.id}>
+                        {op.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-              ) : (
-                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="text-[11px] text-slate-600 dark:text-slate-300 flex items-center gap-2 flex-wrap">
-                    <span className="font-bold">Registrar Data de Emissão:</span>
-                    <input
-                      type="date"
-                      value={dataEmissaoDrawer}
-                      onChange={(e) => handleAtualizarDataEmissao(e.target.value)}
-                      className="px-2.5 py-1 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-bold text-slate-800 dark:text-white transition-colors cursor-pointer"
-                    />
-                  </div>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Validade automática de 180 dias após a emissão
-                  </span>
+
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <span className="font-bold text-slate-700 dark:text-slate-200">Validade:</span>
+                  {paciente.formulario && formularioLiveInfo ? (
+                    <strong className="font-mono text-xs font-extrabold text-slate-900 dark:text-white">
+                      {formatarDataBr(formularioLiveInfo.dataVencimento, showMonthInitials)}
+                    </strong>
+                  ) : (
+                    <span className="font-mono text-xs font-bold text-slate-400 dark:text-slate-400">(dd/mm/aaaa)</span>
+                  )}
                 </div>
-              )}
+
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <span className="font-bold text-slate-700 dark:text-slate-200">Dias até o Vencimento:</span>
+                  {paciente.formulario && formularioLiveInfo ? (
+                    formularioLiveInfo.status === 'VENCIDO' ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-red-600 text-white">
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        Vencido ({formularioLiveInfo.diasRestantes} dias)
+                      </span>
+                    ) : formularioLiveInfo.status === 'ALERTA_PROXIMO_VENCIMENTO' ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-500 text-white">
+                        <Clock className="w-3.5 h-3.5" />
+                        {formularioLiveInfo.diasRestantes} {formularioLiveInfo.diasRestantes === 1 ? 'dia restante' : 'dias restantes'}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-600 text-white">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        {formularioLiveInfo.diasRestantes} dias restantes
+                      </span>
+                    )
+                  ) : (
+                    <span className="text-xs font-medium text-slate-400 dark:text-slate-400">
+                      Aguardando data de emissão
+                    </span>
+                  )}
+                </div>
+              </div>
             </div>
 
             {/* 4. HISTÓRICO PERPÉTUO DE CARTEIRINHAS (REQUISITO 6) */}

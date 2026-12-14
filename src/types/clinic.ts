@@ -60,12 +60,15 @@ export interface HistoricoCarteirinha {
   criadoEm: string;
 }
 
+export type PrazoValidadeFormulario = '3_MESES' | '6_MESES' | '1_ANO';
+
 export interface FormularioCadastroPaciente {
   nomeArquivo?: string;
   tipoArquivo?: 'pdf' | 'jpeg';
   tamanhoKb?: number;
   dataEmissao: string; // YYYY-MM-DD
-  dataVencimento: string; // Automaticamente 180 dias após dataEmissao
+  dataVencimento: string; // Calculado conforme prazoValidade (padrão 6 meses / 180 dias)
+  prazoValidade?: PrazoValidadeFormulario;
   statusVencimento: 'VALIDO' | 'ALERTA_PROXIMO_VENCIMENTO' | 'VENCIDO';
   diasRestantes?: number;
   baixarUrl?: string;

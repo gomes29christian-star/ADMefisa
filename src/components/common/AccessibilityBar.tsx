@@ -12,6 +12,8 @@ export const AccessibilityBar: React.FC<{ className?: string }> = ({ className =
     fontScale,
     isHighContrast,
     toggleHighContrast,
+    isPerformanceMode,
+    togglePerformanceMode,
     showMonthInitials,
     toggleMonthInitials,
   } = useTheme();
@@ -101,13 +103,43 @@ export const AccessibilityBar: React.FC<{ className?: string }> = ({ className =
         onClick={toggleMonthInitials}
         title={showMonthInitials ? 'Formato de Data: Números (ex: 24/10/2026)' : 'Formato de Data: Iniciais (ex: 24/out./2026)'}
         aria-pressed={showMonthInitials}
-        className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold transition-all ${
+        className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
           showMonthInitials
             ? 'bg-[#e0ecff] text-[#204a75] dark:bg-blue-950/80 dark:text-blue-200 dark:border dark:border-blue-700/60 font-black shadow-2xs'
             : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700/60'
         }`}
       >
         <span>out.</span>
+      </button>
+
+      {/* 4.8. Botão Modo Performance (Desativa animações e brilhos para PC mais rápido) */}
+      <button
+        type="button"
+        onClick={togglePerformanceMode}
+        title={
+          isPerformanceMode
+            ? 'Modo Performance ATIVO (Animações desligadas). Clique para reativar animações e brilhos.'
+            : 'Ativar Modo Performance (Desliga animações e brilhos para computadores mais simples)'
+        }
+        aria-pressed={isPerformanceMode}
+        className={`flex items-center gap-1 px-2 py-1 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+          isPerformanceMode
+            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 border border-emerald-300/80 dark:border-emerald-700/60 font-bold shadow-2xs'
+            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700/60'
+        }`}
+      >
+        <svg
+          className="w-3.5 h-3.5 shrink-0"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z" />
+        </svg>
+        <span className="hidden lg:inline text-[11px] font-bold tracking-tight">Performance</span>
       </button>
 
       {/* 5. Botão Modo Escuro / Claro (Ícone de sol como no print ou lua quando escuro) */}

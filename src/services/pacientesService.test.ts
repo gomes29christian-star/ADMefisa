@@ -7,6 +7,7 @@ import { describe, it, expect } from 'vitest';
 import {
   PacientesService,
   calcularVencimentoFormulario,
+  isFormularioVencido,
   mascararCpf,
   mascararCarteirinha,
   PACIENTES_TEST_FIXTURES,
@@ -349,6 +350,26 @@ assert(
   vencExpirado.alertaUrgenteEmpregados === true,
   '18.2 Formulário vencido deve emitir alerta URGENTE para empregados avisarem aos responsáveis'
 );
+
+// Validades configuráveis: 3 meses (90d), 6 meses (180d) e 1 ano (365d)
+const venc3Meses = calcularVencimentoFormulario('2026-05-01', '2026-07-01', '3_MESES');
+assert(venc3Meses.dataVencimento === '2026-07-30', '18.3 Validade de 3 meses deve somar exatamente 90 dias');
+assert(venc3Meses.diasRestantes === 29, '18.4 Dias restantes de 3 meses calculados corretamente');
+
+const venc1Ano = calcularVencimentoFormulario('2026-01-05', '2026-12-10', '1_ANO');
+assert(venc1Ano.dataVencimento === '2027-01-05', '18.5 Validade de 1 ano deve somar 365 dias');
+assert(venc1Ano.status === 'ALERTA_PROXIMO_VENCIMENTO', '18.6 Validade de 1 ano com 26 dias restantes entra em alerta');
+
+const pac1Ano = {
+  ...PACIENTES_TEST_FIXTURES[0],
+  formulario: {
+    dataEmissao: '2026-01-05',
+    dataVencimento: '2027-01-05',
+    prazoValidade: '1_ANO' as const,
+    statusVencimento: 'VENCIDO' as const,
+  },
+};
+assert(!isFormularioVencido(pac1Ano, '2026-12-10'), '18.7 isFormularioVencido recalcula ao vivo considerando prazoValidade 1_ANO');
 
 // ----------------------------------------------------
 // 19. CRIAÇÃO DE PACIENTE SEM DATA DE NASCIMENTO E SEM RESPONSÁVEL OBRIGATÓRIO

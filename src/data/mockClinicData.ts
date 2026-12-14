@@ -209,10 +209,10 @@ const carregarPrestadoresIniciais = (): Prestador[] => {
           if (padrao) {
             return {
               ...p,
-              cbo: padrao.cbo,
-              titulo: padrao.titulo,
-              orgaoClasse: padrao.orgaoClasse,
-              crmOuCrp: padrao.crmOuCrp,
+              cbo: p.cbo || padrao.cbo,
+              titulo: p.titulo || padrao.titulo,
+              orgaoClasse: p.orgaoClasse || padrao.orgaoClasse,
+              crmOuCrp: p.crmOuCrp && !isRegistroPlaceholder(p.crmOuCrp) ? p.crmOuCrp : padrao.crmOuCrp,
             };
           }
           return p;

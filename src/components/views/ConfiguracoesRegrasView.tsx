@@ -22,6 +22,7 @@ import {
   Download,
   Upload,
   Copy,
+  Zap,
 } from 'lucide-react';
 import { HolidayService } from '../../services/holidaysService';
 import {
@@ -56,8 +57,22 @@ export const ConfiguracoesRegrasView: React.FC<ConfiguracoesRegrasViewProps> = (
   onSelectUsuario,
   onTestarNotificacaoFeriado,
 }) => {
-  const { showMonthInitials } = useTheme();
+  const { showMonthInitials, isPerformanceMode, togglePerformanceMode } = useTheme();
   const [activeSubTab, setActiveSubTab] = useState<'regras' | 'usuarios' | 'deletados' | 'backup'>('regras');
+  const [isSubTabEntering, setIsSubTabEntering] = useState(false);
+
+  const handleSubTabChange = (nextTab: 'regras' | 'usuarios' | 'deletados' | 'backup') => {
+    if (nextTab !== activeSubTab && !isPerformanceMode) {
+      setIsSubTabEntering(true);
+    }
+    setActiveSubTab(nextTab);
+  };
+
+  React.useEffect(() => {
+    if (!isSubTabEntering) return;
+    const timer = window.setTimeout(() => setIsSubTabEntering(false), 320);
+    return () => window.clearTimeout(timer);
+  }, [isSubTabEntering, activeSubTab]);
   const [feriados, setFeriados] = useState<FeriadoConfig[]>(HolidayService.obterFeriados());
   const [notificacoesGestao, setNotificacoesGestao] = useState<NotificacaoAnomaliaGestao[]>(
     obterNotificacoesAnomalia()
@@ -152,7 +167,7 @@ export const ConfiguracoesRegrasView: React.FC<ConfiguracoesRegrasViewProps> = (
       {/* Sub-abas de Configuração */}
       <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
         <button
-          onClick={() => setActiveSubTab('regras')}
+          onClick={() => handleSubTabChange('regras')}
           className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
             activeSubTab === 'regras'
               ? 'bg-[#002172] text-white shadow-xs'
@@ -164,7 +179,7 @@ export const ConfiguracoesRegrasView: React.FC<ConfiguracoesRegrasViewProps> = (
         </button>
 
         <button
-          onClick={() => setActiveSubTab('usuarios')}
+          onClick={() => handleSubTabChange('usuarios')}
           className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
             activeSubTab === 'usuarios'
               ? 'bg-[#002172] text-white shadow-xs'
@@ -176,7 +191,7 @@ export const ConfiguracoesRegrasView: React.FC<ConfiguracoesRegrasViewProps> = (
         </button>
 
         <button
-          onClick={() => setActiveSubTab('deletados')}
+          onClick={() => handleSubTabChange('deletados')}
           className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
             activeSubTab === 'deletados'
               ? 'bg-[#002172] text-white shadow-xs'
@@ -188,7 +203,7 @@ export const ConfiguracoesRegrasView: React.FC<ConfiguracoesRegrasViewProps> = (
         </button>
 
         <button
-          onClick={() => setActiveSubTab('backup')}
+          onClick={() => handleSubTabChange('backup')}
           className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
             activeSubTab === 'backup'
               ? 'bg-[#002172] text-white shadow-xs'
@@ -201,21 +216,101 @@ export const ConfiguracoesRegrasView: React.FC<ConfiguracoesRegrasViewProps> = (
       </div>
 
       {activeSubTab === 'usuarios' ? (
-        <UsuariosConfigView
-          activeUsuario={activeUsuario}
-          onSelectUsuario={onSelectUsuario}
-        />
+        <div
+          key="tab-usuarios"
+          className={!isPerformanceMode && isSubTabEntering ? 'mefisa-tab-enter' : undefined}
+          onAnimationEnd={() => setIsSubTabEntering(false)}
+        >
+          <UsuariosConfigView
+            activeUsuario={activeUsuario}
+            onSelectUsuario={onSelectUsuario}
+          />
+        </div>
       ) : activeSubTab === 'deletados' ? (
-        <RegistrosDeletadosView activeUsuario={activeUsuario} />
+        <div
+          key="tab-deletados"
+          className={!isPerformanceMode && isSubTabEntering ? 'mefisa-tab-enter' : undefined}
+          onAnimationEnd={() => setIsSubTabEntering(false)}
+        >
+          <RegistrosDeletadosView activeUsuario={activeUsuario} />
+        </div>
       ) : activeSubTab === 'backup' ? (
-        <BackupConfigView activeUsuario={activeUsuario} />
+        <div
+          key="tab-backup"
+          className={!isPerformanceMode && isSubTabEntering ? 'mefisa-tab-enter' : undefined}
+          onAnimationEnd={() => setIsSubTabEntering(false)}
+        >
+          <BackupConfigView activeUsuario={activeUsuario} />
+        </div>
       ) : (
-        <div className="space-y-6">
+        <div
+          key="tab-regras"
+          className={`space-y-6${!isPerformanceMode && isSubTabEntering ? ' mefisa-tab-enter' : ''}`}
+          onAnimationEnd={() => setIsSubTabEntering(false)}
+        >
+
+      {/* Acessibilidade & Desempenho Visual (Modo Performance) */}
+      <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-4 mefisa-card-cute mefisa-frame-sheen">
+        <div className="flex items-start gap-3">
+          <div
+            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+              isPerformanceMode
+                ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                : 'bg-blue-50 dark:bg-blue-950/60 text-[#002172] dark:text-blue-300 border-blue-200 dark:border-blue-800'
+            }`}
+          >
+            <Zap className="w-5 h-5" />
+          </div>
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm sm:text-base font-bold font-['Quicksand'] text-slate-900 dark:text-white">
+                Modo Performance (Acessibilidade & Leveza)
+              </h2>
+              <span
+                className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                  isPerformanceMode
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300'
+                    : 'bg-blue-100 text-[#002172] dark:bg-blue-950/80 dark:text-blue-300'
+                }`}
+              >
+                {isPerformanceMode ? 'Ativo — Animações desligadas' : 'Animações e brilhos ativos'}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl">
+              Desativa transições de abas, efeitos saltitantes em botões e cards, brilhos nas molduras e desfoques de fundo nos modais para deixar o sistema ainda mais rápido em computadores simples. Esta opção fica salva neste computador e sincronizada com o atalho do topo.
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={isPerformanceMode}
+          onClick={togglePerformanceMode}
+          className={`flex items-center gap-3 px-4 py-2.5 rounded-xl border text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
+            isPerformanceMode
+              ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700 shadow-xs'
+              : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-700'
+          }`}
+        >
+          <span
+            className={`w-9 h-5 rounded-full p-0.5 flex items-center transition-colors ${
+              isPerformanceMode ? 'bg-emerald-900/40 justify-end' : 'bg-slate-300 dark:bg-slate-600 justify-start'
+            }`}
+          >
+            <span className="w-4 h-4 rounded-full bg-white shadow-xs" />
+          </span>
+          <span>{isPerformanceMode ? 'Modo Performance Ativo' : 'Ativar Modo Performance'}</span>
+        </button>
+      </div>
 
       {/* Cartões Síntese das 4 Regras Homologadas */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Regra 1 */}
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-2xs space-y-2.5">
+        <div
+          style={{ '--stagger-idx': 0 } as React.CSSProperties}
+          className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-2xs space-y-2.5 mefisa-card-cute mefisa-frame-sheen"
+        >
           <div className="flex items-center justify-between">
             <span className="px-2 py-0.5 rounded-md bg-blue-100 dark:bg-blue-950 text-[#002172] dark:text-blue-300 font-bold text-[10px]">
               REGRA 1 — ALINHAMENTO
@@ -234,7 +329,10 @@ export const ConfiguracoesRegrasView: React.FC<ConfiguracoesRegrasViewProps> = (
         </div>
 
         {/* Regra 2 */}
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-2xs space-y-2.5">
+        <div
+          style={{ '--stagger-idx': 1 } as React.CSSProperties}
+          className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-2xs space-y-2.5 mefisa-card-cute mefisa-frame-sheen"
+        >
           <div className="flex items-center justify-between">
             <span className="px-2 py-0.5 rounded-md bg-red-100 dark:bg-red-950 text-red-900 dark:text-red-200 font-bold text-[10px]">
               REGRA 2 — DIAS CORRIDOS
@@ -253,7 +351,10 @@ export const ConfiguracoesRegrasView: React.FC<ConfiguracoesRegrasViewProps> = (
         </div>
 
         {/* Regra 3 */}
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-2xs space-y-2.5">
+        <div
+          style={{ '--stagger-idx': 2 } as React.CSSProperties}
+          className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-2xs space-y-2.5 mefisa-card-cute mefisa-frame-sheen"
+        >
           <div className="flex items-center justify-between">
             <span className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950 text-amber-900 dark:text-amber-200 font-bold text-[10px]">
               REGRA 3 — DUPLICIDADE
@@ -272,7 +373,10 @@ export const ConfiguracoesRegrasView: React.FC<ConfiguracoesRegrasViewProps> = (
         </div>
 
         {/* Regra Clínica 4: Tabela ABA & Bloqueio em Digitações */}
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-2xs space-y-2.5 flex flex-col justify-between">
+        <div
+          style={{ '--stagger-idx': 3 } as React.CSSProperties}
+          className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-2xs space-y-2.5 flex flex-col justify-between mefisa-card-cute mefisa-frame-sheen"
+        >
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-bold text-[10px]">
@@ -775,13 +879,14 @@ export const ConfiguracoesRegrasView: React.FC<ConfiguracoesRegrasViewProps> = (
         )}
       </div>
 
+        </div>
+      )}
+
       {/* Modal de Gestão de Procedimentos & Preços ABA */}
       <GerenciarProcedimentosModal
         isOpen={isModalProcedimentosOpen}
         onClose={() => setIsModalProcedimentosOpen(false)}
       />
-        </div>
-      )}
     </div>
   );
 };

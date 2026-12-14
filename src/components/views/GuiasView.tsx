@@ -21,6 +21,8 @@ import {
   Edit3,
   RotateCcw,
   Save,
+  List,
+  LayoutGrid,
 } from 'lucide-react';
 import { MOCK_GUIAS, MOCK_PRESTADORES, obterPrestadoresStorage } from '../../data/mockClinicData';
 import {
@@ -60,6 +62,15 @@ import { UserFiltersService } from '../../services/userFiltersService';
 import { matchDateFilter, matchTextFilter } from '../../utils/filterUtils';
 import { obterBadgeColorProcedimento, CLASS_TABELA_LISTRADA_ROW } from '../../utils/procedureStyles';
 import { HolidayService } from '../../services/holidaysService';
+import {
+  LayoutAutorizacoesFaturamento,
+  FiltrosAutorizacoesColunas,
+  PADRAO_FILTROS_AUTORIZACOES_COLUNAS,
+  AutorizacaoConcluidaItem,
+  obterStatusTokenEfetivo,
+  temFiltrosAutorizacoesColunasAtivos,
+  corresponderAutorizacaoFiltrosColunas,
+} from '../../utils/autorizacoesFaturamentoFiltros';
 
 interface GuiasViewProps {
   onOpenAudit: () => void;
@@ -156,6 +167,8 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
     filtroDataInicio: '',
     filtroDataFim: '',
     apenasIncompletas: false,
+    layoutAutorizacoes: 'lista' as LayoutAutorizacoesFaturamento,
+    filtrosAutorizacoesColunas: PADRAO_FILTROS_AUTORIZACOES_COLUNAS,
     filtrosColunas: {
       classificacao: '',
       numeroGuia: '',
@@ -183,21 +196,33 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
   const [statusFiltro, setStatusFiltro] = useState(savedGuiasFiltros.statusFiltro);
   const [filtroDataInicio, setFiltroDataInicio] = useState(savedGuiasFiltros.filtroDataInicio);
   const [filtroDataFim, setFiltroDataFim] = useState(savedGuiasFiltros.filtroDataFim);
-  const [apenasIncompletas, setApenasIncompletas] = useState(savedGuiasFiltros.apenasIncompletas);
+  const [apenasIncompletas, setApenasIncompletas] = useState(Boolean(savedGuiasFiltros.apenasIncompletas));
+  const [layoutAutorizacoes, setLayoutAutorizacoes] = useState<LayoutAutorizacoesFaturamento>(
+    savedGuiasFiltros.layoutAutorizacoes === 'cards' ? 'cards' : 'lista'
+  );
+  const [filtrosAutorizacoesColunas, setFiltrosAutorizacoesColunas] = useState<FiltrosAutorizacoesColunas>({
+    ...PADRAO_FILTROS_AUTORIZACOES_COLUNAS,
+    ...(savedGuiasFiltros.filtrosAutorizacoesColunas || {}),
+  });
   const [filtrosColunas, setFiltrosColunas] = useState(savedGuiasFiltros.filtrosColunas);
 
-  // Recarrega filtros ao trocar o usuário ativo
+  // Recarrega filtros e preferência de layout ao trocar o usuário ativo
   useEffect(() => {
     const f = UserFiltersService.obterFiltros('guias', usuarioAtual?.id, padraoGuiasFiltros);
     setBusca(f.busca);
     setStatusFiltro(f.statusFiltro);
     setFiltroDataInicio(f.filtroDataInicio);
     setFiltroDataFim(f.filtroDataFim);
-    setApenasIncompletas(f.apenasIncompletas);
+    setApenasIncompletas(Boolean(f.apenasIncompletas));
+    setLayoutAutorizacoes(f.layoutAutorizacoes === 'cards' ? 'cards' : 'lista');
+    setFiltrosAutorizacoesColunas({
+      ...PADRAO_FILTROS_AUTORIZACOES_COLUNAS,
+      ...(f.filtrosAutorizacoesColunas || {}),
+    });
     setFiltrosColunas(f.filtrosColunas);
   }, [usuarioAtual?.id]);
 
-  // Persiste filtros por usuário
+  // Persiste filtros e layout por usuário
   useEffect(() => {
     UserFiltersService.salvarFiltros('guias', usuarioAtual?.id, {
       busca,
@@ -205,9 +230,21 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
       filtroDataInicio,
       filtroDataFim,
       apenasIncompletas,
+      layoutAutorizacoes,
+      filtrosAutorizacoesColunas,
       filtrosColunas,
     });
-  }, [busca, statusFiltro, filtroDataInicio, filtroDataFim, apenasIncompletas, filtrosColunas, usuarioAtual?.id]);
+  }, [
+    busca,
+    statusFiltro,
+    filtroDataInicio,
+    filtroDataFim,
+    apenasIncompletas,
+    layoutAutorizacoes,
+    filtrosAutorizacoesColunas,
+    filtrosColunas,
+    usuarioAtual?.id,
+  ]);
 
   const isEmBranco = (val: any) => !val || String(val).trim() === '';
 
@@ -227,6 +264,12 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
       isEmBranco(guia.assinada) ||
       (isEmBranco(guia.responsavelColherAssinatura) && isEmBranco(guia.responsavelColherGuia))
     );
+  };
+
+  const temFiltrosAutorizacoesAtivos = temFiltrosAutorizacoesColunasAtivos(filtrosAutorizacoesColunas);
+
+  const limparFiltrosAutorizacoes = () => {
+    setFiltrosAutorizacoesColunas(PADRAO_FILTROS_AUTORIZACOES_COLUNAS);
   };
 
   const temFiltrosAtivos =
@@ -502,10 +545,10 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
   const todosProcedimentos = ProcedimentosService.obterTodos();
   const procedimentoAtual = todosProcedimentos.find((p) => p.codigo === codigoProcedimentoSelecionado);
 
-  // Atualização em lote ou individual da Assinatura e Responsável em Autorizações Concluídas
+  // Atualização em lote ou individual da Assinatura, Data de Retorno e Responsável em Autorizações Concluídas
   const handleUpdateAutorizacaoSignature = (
     autId: string,
-    field: 'assinada' | 'responsavelColherAssinatura',
+    field: 'assinada' | 'responsavelColherAssinatura' | 'dataRetorno',
     value: string
   ) => {
     const todasAuts = carregarAutorizacoesIniciais();
@@ -1280,6 +1323,8 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
     if (filtrosColunas.assinada) {
       if (filtrosColunas.assinada === 'EM_BRANCO') {
         if (!isEmBranco(guia.assinada)) return false;
+      } else if (filtrosColunas.assinada === 'NAO_ASSINADAS') {
+        if (guia.assinada === 'SIM') return false;
       } else if (guia.assinada !== filtrosColunas.assinada) {
         return false;
       }
@@ -1309,9 +1354,21 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
       aut.procedimento.toLowerCase().includes(t) ||
       aut.prestador.toLowerCase().includes(t) ||
       aut.responsavel.toLowerCase().includes(t) ||
+      (aut.operadora && aut.operadora.toLowerCase().includes(t)) ||
+      (aut.numeroAutorizacao && aut.numeroAutorizacao.toLowerCase().includes(t)) ||
       (aut.token && aut.token.toLowerCase().includes(t))
     );
   });
+
+  const responsaveisAutorizacoesDisponiveis = React.useMemo(() => {
+    const nomes = new Set<string>();
+    autorizacoesConcluidas.forEach((a) => {
+      if (a.responsavel && a.responsavel.trim()) {
+        nomes.add(a.responsavel.trim());
+      }
+    });
+    return Array.from(nomes).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [autorizacoesConcluidas]);
 
   const handleSelecionarProcedimento = (codigo: string) => {
     setCodigoProcedimentoSelecionado(codigo);
@@ -1554,47 +1611,567 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
       })()}
 
       {/* SEÇÃO 1: AUTORIZAÇÕES CONCLUÍDAS (SEPARADAS POR DATA DA ÚLTIMA SESSÃO) */}
-      <div className="space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <FileCheck2 className="w-4.5 h-4.5 text-emerald-600" />
-            <h2 className="font-bold text-sm text-slate-900 dark:text-white font-['Quicksand']">
-              Autorizações Concluídas ({autorizacoesConcluidas.length})
-            </h2>
-          </div>
-          <span className="text-[11px] text-slate-400">
-            Regra Mefisa: Apenas guias cujas sessões já foram totalmente concluídas até hoje ({formatarDataBr(new Date().toISOString().split('T')[0], showMonthInitials)}) podem ser digitadas.
-          </span>
-        </div>
+      {(() => {
+        const autorizacoesComDigitabilidade: AutorizacaoConcluidaItem[] = autorizacoesConcluidasFiltradas.map((aut) => ({
+          aut,
+          sessoesPorSemana: obterSessoesPorSemanaPaciente(aut),
+          info: obterStatusDigitabilidadeGuia(aut),
+        }));
 
-        {(() => {
-          const autorizacoesComDigitabilidade = autorizacoesConcluidasFiltradas.map((aut) => ({
-            aut,
-            info: obterStatusDigitabilidadeGuia(aut),
-          }));
+        const liberadasBase = autorizacoesComDigitabilidade.filter((item) => item.info.podeDigitar);
+        const aguardandoBase = autorizacoesComDigitabilidade.filter((item) => !item.info.podeDigitar);
 
-          const autorizacoesLiberadas = autorizacoesComDigitabilidade.filter((item) => item.info.podeDigitar);
-          const autorizacoesAguardandoFuturo = autorizacoesComDigitabilidade.filter((item) => !item.info.podeDigitar);
+        const autorizacoesLiberadas = liberadasBase.filter((item) =>
+          corresponderAutorizacaoFiltrosColunas(item, filtrosAutorizacoesColunas)
+        );
+        const autorizacoesAguardandoFuturo = aguardandoBase.filter((item) =>
+          corresponderAutorizacaoFiltrosColunas(item, filtrosAutorizacoesColunas)
+        );
 
-          if (autorizacoesConcluidasFiltradas.length === 0) {
-            return (
-              <div className="p-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 text-center text-xs text-slate-400">
-                Nenhuma autorização concluída encontrada até o momento.
-              </div>
-            );
-          }
+        const totalExibido = autorizacoesLiberadas.length + autorizacoesAguardandoFuturo.length;
+        const temQualquerFiltroAut = temFiltrosAutorizacoesAtivos || Boolean(busca.trim());
 
+        const renderCabecalhoFiltrosAutorizacoes = (incluirColunaFaltam: boolean) => (
+          <thead>
+            <tr className="bg-slate-50/90 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 font-bold text-[11px]">
+              {/* 1. Paciente */}
+              <th className="p-3 min-w-[200px] align-top">
+                <div>Paciente</div>
+                <input
+                  type="text"
+                  placeholder="Filtrar paciente..."
+                  value={filtrosAutorizacoesColunas.paciente}
+                  onChange={(e) =>
+                    setFiltrosAutorizacoesColunas((prev) => ({ ...prev, paciente: e.target.value }))
+                  }
+                  className="mt-1.5 w-full px-2 py-1 text-[11px] font-normal bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-600"
+                />
+              </th>
+
+              {/* 2. Procedimento / Frequência */}
+              <th className="p-3 min-w-[185px] align-top">
+                <div>Procedimento / Freq.</div>
+                <input
+                  type="text"
+                  placeholder="Procedimento ou freq..."
+                  value={filtrosAutorizacoesColunas.procedimento}
+                  onChange={(e) =>
+                    setFiltrosAutorizacoesColunas((prev) => ({ ...prev, procedimento: e.target.value }))
+                  }
+                  className="mt-1.5 w-full px-2 py-1 text-[11px] font-normal bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-600"
+                />
+              </th>
+
+              {/* 3. Última Sessão */}
+              <th className="p-3 min-w-[130px] align-top">
+                <div>Última Sessão</div>
+                <input
+                  type="text"
+                  placeholder="dd/mm ou mês..."
+                  value={filtrosAutorizacoesColunas.ultimaSessao}
+                  onChange={(e) =>
+                    setFiltrosAutorizacoesColunas((prev) => ({ ...prev, ultimaSessao: e.target.value }))
+                  }
+                  className="mt-1.5 w-full px-2 py-1 text-[11px] font-normal bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-600"
+                />
+              </th>
+
+              {/* 3b. Faltam (somente na tabela Aguardando Conclusão) */}
+              {incluirColunaFaltam && (
+                <th className="p-3 min-w-[125px] align-top">
+                  <div>Faltam</div>
+                  <select
+                    value={filtrosAutorizacoesColunas.faltam}
+                    onChange={(e) =>
+                      setFiltrosAutorizacoesColunas((prev) => ({ ...prev, faltam: e.target.value }))
+                    }
+                    className="mt-1.5 w-full px-1.5 py-1 text-[11px] font-normal bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-600 cursor-pointer"
+                  >
+                    <option value="">Todos prazos</option>
+                    <option value="ATE_3">Até 3 dias</option>
+                    <option value="ATE_7">Até 7 dias</option>
+                    <option value="8_MAIS">8+ dias</option>
+                  </select>
+                </th>
+              )}
+
+              {/* 4. Autorizado em */}
+              <th className="p-3 min-w-[130px] align-top">
+                <div>Autorizado em</div>
+                <input
+                  type="text"
+                  placeholder="Data aut..."
+                  value={filtrosAutorizacoesColunas.dataAutorizacao}
+                  onChange={(e) =>
+                    setFiltrosAutorizacoesColunas((prev) => ({ ...prev, dataAutorizacao: e.target.value }))
+                  }
+                  className="mt-1.5 w-full px-2 py-1 text-[11px] font-normal bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-600"
+                />
+              </th>
+
+              {/* 5. Por quem */}
+              <th className="p-3 min-w-[155px] align-top">
+                <div>Por quem</div>
+                <select
+                  value={filtrosAutorizacoesColunas.responsavel}
+                  onChange={(e) =>
+                    setFiltrosAutorizacoesColunas((prev) => ({ ...prev, responsavel: e.target.value }))
+                  }
+                  className="mt-1.5 w-full px-1.5 py-1 text-[11px] font-normal bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-600 cursor-pointer"
+                >
+                  <option value="">Todos</option>
+                  {responsaveisAutorizacoesDisponiveis.map((nomeResp) => (
+                    <option key={nomeResp} value={nomeResp}>
+                      {nomeResp}
+                    </option>
+                  ))}
+                </select>
+              </th>
+
+              {/* 6. TOKEN */}
+              <th className="p-3 min-w-[155px] align-top">
+                <div>TOKEN</div>
+                <div className="mt-1.5 flex items-center gap-1">
+                  <input
+                    type="text"
+                    placeholder="Código..."
+                    value={filtrosAutorizacoesColunas.token}
+                    onChange={(e) =>
+                      setFiltrosAutorizacoesColunas((prev) => ({ ...prev, token: e.target.value }))
+                    }
+                    className="w-full min-w-0 px-1.5 py-1 text-[11px] font-normal bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-600"
+                  />
+                  <select
+                    value={filtrosAutorizacoesColunas.tokenStatus}
+                    onChange={(e) =>
+                      setFiltrosAutorizacoesColunas((prev) => ({ ...prev, tokenStatus: e.target.value }))
+                    }
+                    aria-label="Filtrar status do TOKEN"
+                    className="w-[74px] shrink-0 px-1 py-1 text-[11px] font-normal bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-600 cursor-pointer"
+                  >
+                    <option value="">Status</option>
+                    <option value="V">V</option>
+                    <option value="NVJ">NVJ</option>
+                    <option value="NVNJ">NVNJ</option>
+                    <option value="SEM_TOKEN">Sem</option>
+                  </select>
+                </div>
+              </th>
+
+              {/* 7. Guia Assinada? */}
+              <th className="p-3 min-w-[135px] align-top">
+                <div>Guia Assinada?</div>
+                <select
+                  value={filtrosAutorizacoesColunas.assinada}
+                  onChange={(e) =>
+                    setFiltrosAutorizacoesColunas((prev) => ({ ...prev, assinada: e.target.value }))
+                  }
+                  className="mt-1.5 w-full px-1.5 py-1 text-[11px] font-normal bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-600 cursor-pointer"
+                >
+                  <option value="">Todas</option>
+                  <option value="NAO_ASSINADAS">Não assinadas</option>
+                  <option value="SIM">Sim</option>
+                  <option value="PARCIAL">Parcial</option>
+                  <option value="NAO">Não</option>
+                </select>
+              </th>
+
+              {/* 8. Data Retorno da Guia */}
+              <th className="p-3 min-w-[145px] align-top">
+                <div>Data Retorno da Guia</div>
+                <input
+                  type="text"
+                  placeholder="dd/mm ou branco..."
+                  value={filtrosAutorizacoesColunas.dataRetorno}
+                  onChange={(e) =>
+                    setFiltrosAutorizacoesColunas((prev) => ({ ...prev, dataRetorno: e.target.value }))
+                  }
+                  className="mt-1.5 w-full px-2 py-1 text-[11px] font-normal bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-600"
+                />
+              </th>
+
+              {/* 8. Resp. Colher Assinatura */}
+              <th className="p-3 min-w-[185px] align-top">
+                <div>Resp. Colher Assinatura</div>
+                <select
+                  value={filtrosAutorizacoesColunas.responsavelColherAssinatura}
+                  onChange={(e) =>
+                    setFiltrosAutorizacoesColunas((prev) => ({
+                      ...prev,
+                      responsavelColherAssinatura: e.target.value,
+                    }))
+                  }
+                  className="mt-1.5 w-full px-1.5 py-1 text-[11px] font-normal bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-600 cursor-pointer"
+                >
+                  <option value="">Todos</option>
+                  <option value="EM_BRANCO">Sem responsável</option>
+                  {funcionarios.map((f) => (
+                    <option key={f.id} value={f.nome}>
+                      {f.nome}
+                    </option>
+                  ))}
+                </select>
+              </th>
+
+              {/* 9. Ações */}
+              <th className="p-3 text-right min-w-[105px] align-top">
+                <div>Ações</div>
+                <div className="mt-1.5 flex justify-end items-center h-[26px]">
+                  {temFiltrosAutorizacoesAtivos && (
+                    <button
+                      type="button"
+                      onClick={limparFiltrosAutorizacoes}
+                      className="px-2 py-0.5 rounded-md bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300 hover:bg-red-200 dark:hover:bg-red-900 text-[10px] font-bold transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      Limpar
+                    </button>
+                  )}
+                </div>
+              </th>
+            </tr>
+          </thead>
+        );
+
+        const renderLinhaTabelaAutorizacao = (
+          { aut, info, sessoesPorSemana }: AutorizacaoConcluidaItem,
+          ehLiberada: boolean
+        ) => {
+          const isAssinadaSim = aut.assinada === 'SIM';
+          const statusToken = obterStatusTokenEfetivo(aut);
           return (
-            <div className="space-y-6">
-              {/* GRUPO 1: LIBERADAS PARA DIGITAÇÃO AGORA ✨ (COM BRILHO ESMERALDA) */}
-              {autorizacoesLiberadas.length > 0 && (
-                <div className="space-y-2">
-                  <div className="flex items-center gap-2 font-bold text-xs text-emerald-800 dark:text-emerald-300 font-['Quicksand']">
-                    <Sparkles className="w-4 h-4 text-emerald-500 animate-pulse" />
-                    <span>
-                      Liberadas para Digitação Agora ({autorizacoesLiberadas.length}) — Todas as sessões concluídas até hoje
+            <tr
+              key={aut.id}
+              onClick={() => handleAbrirDrawerGuiaConcluida(aut)}
+              className={`transition-colors border-b border-slate-200 dark:border-slate-800 cursor-pointer ${
+                ehLiberada
+                  ? isAssinadaSim
+                    ? CLASS_TABELA_LISTRADA_ROW
+                    : 'bg-red-50/70 dark:bg-red-950/30 hover:bg-red-100/70 dark:hover:bg-red-900/45 text-slate-900 dark:text-slate-100'
+                  : 'bg-white dark:bg-slate-900 hover:bg-amber-50/70 dark:hover:bg-amber-950/30 text-slate-900 dark:text-slate-100'
+              }`}
+            >
+              {/* Paciente */}
+              <td className="p-3 align-middle">
+                <div className="font-bold text-slate-900 dark:text-white text-xs leading-snug">
+                  {aut.pacienteNome}
+                </div>
+                <div className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1.5">
+                  <span>{aut.operadora || 'Convênio'}</span>
+                  {aut.numeroAutorizacao && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">Guia {aut.numeroAutorizacao}</span>
+                    </>
+                  )}
+                </div>
+              </td>
+
+              {/* Procedimento / Freq. */}
+              <td className="p-3 align-middle">
+                <div className="font-semibold text-slate-800 dark:text-slate-200 text-xs">
+                  {aut.procedimento}
+                </div>
+                <div className="text-[10.5px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5">
+                  {sessoesPorSemana}x/sem · {aut.quantidadeSolicitada || 1} sessões
+                </div>
+              </td>
+
+              {/* Última Sessão */}
+              <td className="p-3 align-middle">
+                <span
+                  className={`inline-flex items-center gap-1.5 font-mono tabular-nums text-xs font-bold ${
+                    ehLiberada
+                      ? 'text-emerald-700 dark:text-emerald-300'
+                      : 'text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  {ehLiberada ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>{info.dataUltimaSessaoBr}</span>
+                </span>
+              </td>
+
+              {/* Faltam (Aguardando) */}
+              {!ehLiberada && (
+                <td className="p-3 align-middle">
+                  <span className="font-mono tabular-nums text-xs font-bold text-amber-800 dark:text-amber-300">
+                    {info.diasAteUltimaSessao} dia(s)
+                  </span>
+                </td>
+              )}
+
+              {/* Autorizado em */}
+              <td className="p-3 align-middle font-mono tabular-nums text-xs text-slate-700 dark:text-slate-300">
+                {formatarDataBr(aut.dataAutorizacao || aut.dataSolicitacao, showMonthInitials)}
+              </td>
+
+              {/* Por quem */}
+              <td className="p-3 align-middle text-xs font-medium text-slate-700 dark:text-slate-300">
+                {aut.responsavel || '—'}
+              </td>
+
+              {/* TOKEN */}
+              <td className="p-3 align-middle">
+                {statusToken === 'SEM_TOKEN' ? (
+                  <span className="text-[11px] text-slate-400 italic">Não registrado</span>
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono tabular-nums text-xs font-bold text-slate-800 dark:text-slate-200">
+                      {aut.token || '—'}
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-black shrink-0 ${
+                        statusToken === 'V'
+                          ? 'bg-emerald-600 text-white'
+                          : statusToken === 'NVJ'
+                          ? 'bg-red-600 text-white'
+                          : 'bg-rose-950 text-rose-200 border border-rose-600'
+                      }`}
+                    >
+                      {statusToken === 'V' ? '✓ V' : statusToken === 'NVJ' ? '✕ NVJ' : '⚠️ NVNJ'}
                     </span>
                   </div>
+                )}
+              </td>
+
+              {/* Guia Assinada? */}
+              <td className="p-3 align-middle" onClick={(e) => e.stopPropagation()}>
+                <select
+                  value={aut.assinada || 'NAO'}
+                  onChange={(e) => handleUpdateAutorizacaoSignature(aut.id, 'assinada', e.target.value)}
+                  className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border cursor-pointer focus:outline-none transition-colors ${
+                    aut.assinada === 'SIM'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
+                      : aut.assinada === 'PARCIAL'
+                      ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-700'
+                      : 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300 border-red-300 dark:border-red-700'
+                  }`}
+                >
+                  <option value="SIM">Sim</option>
+                  <option value="PARCIAL">Parcial</option>
+                  <option value="NAO">Não</option>
+                </select>
+              </td>
+
+              {/* Data Retorno da Guia */}
+              <td className="p-3 align-middle" onClick={(e) => e.stopPropagation()}>
+                <input
+                  type="date"
+                  value={aut.dataRetorno || ''}
+                  onChange={(e) => handleUpdateAutorizacaoSignature(aut.id, 'dataRetorno', e.target.value)}
+                  title="Data de retorno da guia"
+                  className={`px-2 py-1 text-[11px] rounded-lg font-mono tabular-nums border cursor-pointer focus:outline-none focus:ring-1 focus:ring-blue-500 ${
+                    aut.dataRetorno
+                      ? 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100'
+                      : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                  }`}
+                />
+              </td>
+
+              {/* Resp. Colher Assinatura */}
+              <td className="p-3 align-middle" onClick={(e) => e.stopPropagation()}>
+                <select
+                  value={aut.responsavelColherAssinatura || ''}
+                  onChange={(e) =>
+                    handleUpdateAutorizacaoSignature(aut.id, 'responsavelColherAssinatura', e.target.value)
+                  }
+                  className="w-full max-w-[190px] text-[11px] px-2 py-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-medium text-slate-800 dark:text-slate-200 cursor-pointer focus:ring-1 focus:ring-blue-500"
+                >
+                  <option value="">Selecione funcionário...</option>
+                  {funcionarios.map((f) => (
+                    <option key={f.id} value={f.nome}>
+                      {f.nome} ({f.departamento || f.papel})
+                    </option>
+                  ))}
+                </select>
+              </td>
+
+              {/* Ações */}
+              <td className="p-3 align-middle text-right" onClick={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  onClick={() => handleAbrirDrawerGuiaConcluida(aut)}
+                  className={`px-3 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    ehLiberada
+                      ? 'bg-[#002172] hover:bg-[#001752] text-white'
+                      : 'bg-amber-100 dark:bg-amber-950/70 hover:bg-amber-200 dark:hover:bg-amber-900/70 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-800'
+                  }`}
+                >
+                  {ehLiberada ? 'Faturar' : 'Visualizar'}
+                </button>
+              </td>
+            </tr>
+          );
+        };
+
+        return (
+          <div className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <FileCheck2 className="w-4.5 h-4.5 text-emerald-600" />
+                <h2 className="font-bold text-sm text-slate-900 dark:text-white font-['Quicksand']">
+                  Autorizações Concluídas ({totalExibido}
+                  {temQualquerFiltroAut ? ` de ${autorizacoesConcluidas.length}` : ''})
+                </h2>
+
+                <div
+                  role="group"
+                  aria-label="Layout das autorizações concluídas"
+                  className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setLayoutAutorizacoes('lista')}
+                    aria-pressed={layoutAutorizacoes === 'lista'}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                      layoutAutorizacoes === 'lista'
+                        ? 'bg-white dark:bg-slate-900 text-[#002172] dark:text-blue-300 shadow-xs border border-slate-200/80 dark:border-slate-700'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                    title="Exibir Liberadas e Aguardando Conclusão em listas organizadas por coluna"
+                  >
+                    <List className="w-3.5 h-3.5 shrink-0" />
+                    <span>Lista</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLayoutAutorizacoes('cards')}
+                    aria-pressed={layoutAutorizacoes === 'cards'}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                      layoutAutorizacoes === 'cards'
+                        ? 'bg-white dark:bg-slate-900 text-[#002172] dark:text-blue-300 shadow-xs border border-slate-200/80 dark:border-slate-700'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                    title="Exibir Liberadas e Aguardando Conclusão em grade de cards"
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                    <span>Cards</span>
+                  </button>
+                </div>
+
+                {temFiltrosAutorizacoesAtivos && (
+                  <button
+                    type="button"
+                    onClick={limparFiltrosAutorizacoes}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/70 border border-red-200 dark:border-red-800 text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <X className="w-3 h-3 shrink-0" />
+                    <span>Limpar filtros</span>
+                  </button>
+                )}
+              </div>
+              <span className="text-[11px] text-slate-400">
+                Regra Mefisa: Apenas guias cujas sessões já foram totalmente concluídas até hoje ({formatarDataBr(new Date().toISOString().split('T')[0], showMonthInitials)}) podem ser digitadas.
+              </span>
+            </div>
+
+            {autorizacoesConcluidasFiltradas.length === 0 ? (
+              <div className="p-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500 dark:text-slate-400 space-y-2">
+                <p>Nenhuma autorização concluída encontrada até o momento.</p>
+              </div>
+            ) : layoutAutorizacoes === 'lista' ? (
+              <div className="space-y-6">
+                {/* LISTA 1: LIBERADAS PARA DIGITAÇÃO AGORA */}
+                {liberadasBase.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2 font-bold text-xs text-emerald-800 dark:text-emerald-300 font-['Quicksand']">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>
+                        Liberadas para Digitação Agora ({autorizacoesLiberadas.length}
+                        {autorizacoesLiberadas.length !== liberadasBase.length ? ` de ${liberadasBase.length}` : ''}) — Todas as sessões concluídas até hoje
+                      </span>
+                    </div>
+
+                    <TopScrollTableWrapper tableTitle="Liberadas para Digitação Agora">
+                      <table className="w-full text-left border-collapse text-xs">
+                        {renderCabecalhoFiltrosAutorizacoes(false)}
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {autorizacoesLiberadas.length === 0 ? (
+                            <tr>
+                              <td colSpan={10} className="p-8 text-center text-slate-500 dark:text-slate-400 space-y-2">
+                                <p>Nenhuma autorização liberada corresponde aos filtros por coluna aplicados.</p>
+                                <button
+                                  type="button"
+                                  onClick={limparFiltrosAutorizacoes}
+                                  className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
+                                >
+                                  Limpar filtros das autorizações
+                                </button>
+                              </td>
+                            </tr>
+                          ) : (
+                            autorizacoesLiberadas.map((item) => renderLinhaTabelaAutorizacao(item, true))
+                          )}
+                        </tbody>
+                      </table>
+                    </TopScrollTableWrapper>
+                  </div>
+                )}
+
+                {/* LISTA 2: AGUARDANDO CONCLUSÃO DE SESSÕES FUTURAS */}
+                {aguardandoBase.length > 0 && (
+                  <div className="space-y-2 pt-2">
+                    <div className="flex items-center gap-2 font-bold text-xs text-amber-800 dark:text-amber-300 font-['Quicksand']">
+                      <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>
+                        Aguardando Conclusão de Sessões Futuras ({autorizacoesAguardandoFuturo.length}
+                        {autorizacoesAguardandoFuturo.length !== aguardandoBase.length ? ` de ${aguardandoBase.length}` : ''}) — Digitação Bloqueada até a última sessão
+                      </span>
+                    </div>
+
+                    <TopScrollTableWrapper tableTitle="Aguardando Conclusão de Sessões Futuras">
+                      <table className="w-full text-left border-collapse text-xs">
+                        {renderCabecalhoFiltrosAutorizacoes(true)}
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {autorizacoesAguardandoFuturo.length === 0 ? (
+                            <tr>
+                              <td colSpan={11} className="p-8 text-center text-slate-500 dark:text-slate-400 space-y-2">
+                                <p>Nenhuma autorização aguardando conclusão corresponde aos filtros por coluna aplicados.</p>
+                                <button
+                                  type="button"
+                                  onClick={limparFiltrosAutorizacoes}
+                                  className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
+                                >
+                                  Limpar filtros das autorizações
+                                </button>
+                              </td>
+                            </tr>
+                          ) : (
+                            autorizacoesAguardandoFuturo.map((item) => renderLinhaTabelaAutorizacao(item, false))
+                          )}
+                        </tbody>
+                      </table>
+                    </TopScrollTableWrapper>
+                  </div>
+                )}
+              </div>
+            ) : totalExibido === 0 ? (
+              <div className="p-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500 dark:text-slate-400 space-y-2">
+                <p>Nenhuma autorização corresponde aos filtros aplicados.</p>
+                {temFiltrosAutorizacoesAtivos && (
+                  <button
+                    type="button"
+                    onClick={limparFiltrosAutorizacoes}
+                    className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
+                  >
+                    Limpar filtros das autorizações
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-6">
+                {/* GRUPO 1: LIBERADAS PARA DIGITAÇÃO AGORA ✨ (COM BRILHO ESMERALDA) */}
+                {autorizacoesLiberadas.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2 font-bold text-xs text-emerald-800 dark:text-emerald-300 font-['Quicksand']">
+                      <Sparkles className="w-4 h-4 text-emerald-500 animate-pulse" />
+                      <span>
+                        Liberadas para Digitação Agora ({autorizacoesLiberadas.length}) — Todas as sessões concluídas até hoje
+                      </span>
+                    </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4">
                     {autorizacoesLiberadas.map(({ aut, info }) => {
@@ -1603,7 +2180,7 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
                         <div
                           key={aut.id}
                           onClick={() => handleAbrirDrawerGuiaConcluida(aut)}
-                          className={`p-4 rounded-2xl border shadow-sm transition-all space-y-3 group relative overflow-hidden cursor-pointer ${
+                          className={`p-4 rounded-2xl border shadow-sm transition-all space-y-3 group relative overflow-hidden cursor-pointer mefisa-card-cute mefisa-frame-sheen ${
                             isAssinadaSim
                               ? 'bg-white dark:bg-slate-900 border-emerald-300 dark:border-emerald-700/80 hover:border-emerald-500 shadow-emerald-500/10'
                               : 'bg-white dark:bg-slate-900 border-red-300 dark:border-red-800/80 hover:border-red-500 shadow-red-500/10'
@@ -1761,7 +2338,7 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
                         <div
                           key={aut.id}
                           onClick={() => handleAbrirDrawerGuiaConcluida(aut)}
-                          className="p-4 rounded-2xl border border-amber-200 dark:border-amber-800/60 bg-white dark:bg-slate-900 shadow-sm hover:border-amber-400 transition-all space-y-3 group relative overflow-hidden cursor-pointer"
+                          className="p-4 rounded-2xl border border-amber-200 dark:border-amber-800/60 bg-white dark:bg-slate-900 shadow-sm hover:border-amber-400 transition-all space-y-3 group relative overflow-hidden cursor-pointer mefisa-card-cute mefisa-frame-sheen"
                         >
                           {/* Cabeçalho Status Badge */}
                           <div className="flex items-center justify-between gap-2">
@@ -1890,12 +2467,13 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
                       );
                     })}
                   </div>
-                </div>
-              )}
-            </div>
-          );
-        })()}
-      </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* SEÇÃO 2: TABELA PADRÃO DE DIGITAÇÃO DE GUIAS */}
       <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">
@@ -1936,7 +2514,7 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
         })()}
 
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <h2 className="font-bold text-sm text-slate-900 dark:text-white font-['Quicksand'] flex items-center gap-2">
+          <h2 className="font-bold text-sm text-slate-900 dark:text-white font-['Quicksand'] flex flex-wrap items-center gap-2">
             <span>Histórico Operacional de Guias Digitadas & Faturamento ({guiasFiltradas.length})</span>
             {apenasIncompletas && (
               <span className="px-2 py-0.5 rounded text-[10px] font-extrabold bg-red-600 text-white">
@@ -1945,6 +2523,7 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
             )}
           </h2>
           <div className="flex flex-wrap items-center gap-2">
+
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
               <input
@@ -2159,9 +2738,10 @@ export const GuiasView: React.FC<GuiasViewProps> = ({ onOpenAudit, usuarioAtual 
                   <select
                     value={filtrosColunas.assinada}
                     onChange={(e) => setFiltrosColunas({ ...filtrosColunas, assinada: e.target.value })}
-                    className="mt-1 w-full px-1 py-1 text-[10px] font-normal bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-white focus:outline-blue-600"
+                    className="mt-1 w-full px-1 py-1 text-[10px] font-normal bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-white focus:outline-blue-600 cursor-pointer"
                   >
                     <option value="">Todas</option>
+                    <option value="NAO_ASSINADAS">Não assinadas</option>
                     <option value="SIM">Sim</option>
                     <option value="PARCIAL">Parcial</option>
                     <option value="NAO">Não</option>

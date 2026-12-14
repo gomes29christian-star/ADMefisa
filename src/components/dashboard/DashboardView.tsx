@@ -25,7 +25,7 @@ import {
   MOCK_PENDENCIAS,
   MOCK_AUDITORIA,
 } from '../../data/mockClinicData';
-import { PacientesService, calcularVencimentoFormulario } from '../../services/pacientesService';
+import { PacientesService, calcularVencimentoFormulario, obterInfoPrazoFormulario } from '../../services/pacientesService';
 import { carregarAutorizacoesIniciais } from '../../services/autorizacoesService';
 import { formatarDataBr, calcularDatasSessoesAlinhadas } from '../../services/businessRules';
 import { useTheme } from '../../context/ThemeContext';
@@ -181,8 +181,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   let formularioMaisAtrasado: { pacienteNome: string; diasAtrasado: number } | null = null;
   pacientesList.forEach((p) => {
     if (p.formulario && (p.formulario.dataEmissao || (p.formulario as any).dataVencimento)) {
-      const dataVenc = (p.formulario as any).dataVencimento ||
-        calcularVencimentoFormulario(p.formulario.dataEmissao, hojeStr).dataVencimento;
+      const dataVenc = p.formulario.dataEmissao
+        ? calcularVencimentoFormulario(p.formulario.dataEmissao, hojeStr, p.formulario.prazoValidade || '6_MESES').dataVencimento
+        : (p.formulario as any).dataVencimento;
 
       if (dataVenc < hojeStr) {
         const diffMs = new Date(hojeStr + 'T12:00:00Z').getTime() - new Date(dataVenc + 'T12:00:00Z').getTime();
@@ -209,8 +210,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   let proximoVencimento: { pacienteNome: string; diasFaltantes: number } | null = null;
   pacientesList.forEach((p) => {
     if (p.formulario && (p.formulario.dataEmissao || (p.formulario as any).dataVencimento)) {
-      const dataVenc = (p.formulario as any).dataVencimento ||
-        calcularVencimentoFormulario(p.formulario.dataEmissao, hojeStr).dataVencimento;
+      const dataVenc = p.formulario.dataEmissao
+        ? calcularVencimentoFormulario(p.formulario.dataEmissao, hojeStr, p.formulario.prazoValidade || '6_MESES').dataVencimento
+        : (p.formulario as any).dataVencimento;
 
       if (dataVenc >= hojeStr) {
         const diffMs = new Date(dataVenc + 'T12:00:00Z').getTime() - new Date(hojeStr + 'T12:00:00Z').getTime();
@@ -233,11 +235,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     ? `Formulário de: ${(proximoVencimento as { pacienteNome: string; diasFaltantes: number }).pacienteNome}`
     : 'Nenhum vencimento futuro';
 
-  // 8. Lista de Pacientes com Formulário Vencido ou a Vencer em 30 dias ou menos (Regra dos 180 Dias)
+  // 8. Lista de Pacientes com Formulário Vencido ou a Vencer em 30 dias ou menos
   const pacientesFormularioAlertas = pacientesList
     .map((p) => {
       if (!p.formulario || !p.formulario.dataEmissao) return null;
-      const calc = calcularVencimentoFormulario(p.formulario.dataEmissao, hojeStr);
+      const calc = calcularVencimentoFormulario(
+        p.formulario.dataEmissao,
+        hojeStr,
+        p.formulario.prazoValidade || '6_MESES'
+      );
       if (calc.diasRestantes <= 30) {
         return { paciente: p, calc };
       }
@@ -309,7 +315,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Banner de Boas-Vindas */}
-      <div className="p-6 rounded-3xl bg-gradient-to-r from-[#002172] via-[#0b2f77] to-[#2A657E] text-white shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="p-6 rounded-3xl bg-gradient-to-r from-[#002172] via-[#0b2f77] to-[#2A657E] text-white shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4 mefisa-frame-sheen mefisa-card-cute">
         <div>
           <h1 className="text-xl md:text-2xl font-bold font-['Quicksand'] text-white tracking-tight">
             Boas-vindas, {activeUsuario?.nome ? activeUsuario.nome.split(' ')[0] : 'Usuário'}. Tenha um bom trabalho!
@@ -327,7 +333,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           return (
             <div
               key={idx}
-              className={`p-3 rounded-2xl border flex flex-col justify-between ${kpi.corCard}`}
+              style={{ '--stagger-idx': idx } as React.CSSProperties}
+              className={`p-3 rounded-2xl border flex flex-col justify-between mefisa-card-cute mefisa-frame-sheen ${kpi.corCard}`}
             >
               <div className="flex items-start justify-between gap-1.5 mb-2">
                 <span className="text-[10px] font-bold text-slate-500 uppercase tracking-tight leading-snug break-words">
@@ -352,7 +359,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </div>
 
       {/* Seção Alerta: Pacientes com Formulários Cadastrais Vencidos ou a Vencer (30 dias ou menos) */}
-      <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-4">
+      <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-4 mefisa-frame-sheen">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400 flex items-center justify-center">
@@ -368,7 +375,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </span>
               </div>
               <p className="text-[11px] text-slate-400 dark:text-slate-400">
-                Acompanhamento da validade de 180 dias corridos conforme regras de autorização clínica
+                Acompanhamento da validade configurada (3 meses, 6 meses ou 1 ano) conforme regras de autorização clínica
               </p>
             </div>
           </div>
@@ -390,7 +397,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <div
                   key={`form-alerta-${p.id}`}
                   onClick={() => onNavigate('pacientes')}
-                  className={`p-3.5 rounded-xl border transition-all cursor-pointer space-y-2 ${
+                  className={`p-3.5 rounded-xl border transition-all cursor-pointer space-y-2 mefisa-card-cute ${
                     ehVencido
                       ? 'bg-red-50/80 dark:bg-red-950/40 border-red-200 dark:border-red-900/60 hover:border-red-400'
                       : 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/50 hover:border-amber-400'
@@ -424,7 +431,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </div>
                     <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-200/60 dark:border-slate-800">
                       <span>Emissão: {formatarDataBr(p.formulario?.dataEmissao, showMonthInitials)}</span>
-                      <span>Vencimento: {formatarDataBr(calc.dataVencimento, showMonthInitials)}</span>
+                      <span>
+                        Venc. ({obterInfoPrazoFormulario(calc.prazoValidade).labelCurto}):{' '}
+                        {formatarDataBr(calc.dataVencimento, showMonthInitials)}
+                      </span>
                     </div>
                   </div>
                 </div>

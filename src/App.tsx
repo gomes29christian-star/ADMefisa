@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { ThemeProvider } from './context/ThemeContext';
+import { MotionConfig } from 'motion/react';
+import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { DateFormatProvider } from './context/DateFormatContext';
 import { Header } from './components/layout/Header';
 import { Sidebar, NavItemKey } from './components/layout/Sidebar';
@@ -22,6 +23,13 @@ import { FeriadoVesperaModal } from './components/common/FeriadoVesperaModal';
 import { BackupSyncModal } from './components/common/BackupSyncModal';
 import { BackupDailyReminderModal } from './components/common/BackupDailyReminderModal';
 import { AppUpdatePrompt } from './components/common/AppUpdatePrompt';
+import { PdfScannerCinematicIntroModal } from './components/common/PdfScannerCinematicIntroModal';
+import {
+  consumirReplayApresentacaoUmaVez,
+  deveExibirReplayApresentacaoUmaVez,
+  marcarIntroPdfScannerComoVisto,
+  usuarioJaViuIntroPdfScanner,
+} from './services/featureIntroService';
 import { AppUpdateService } from './services/appUpdateService';
 import { CloudSyncService } from './services/cloudSyncService';
 import { HolidayService } from './services/holidaysService';
@@ -33,6 +41,7 @@ import { LoginLockScreen } from './components/auth/LoginLockScreen';
 import { carregarUsuariosIniciais } from './services/userService';
 
 function MainApp() {
+  const { isPerformanceMode } = useTheme();
   const [isSessionUnlocked, setIsSessionUnlocked] = useState<boolean>(() => {
     try {
       // Se estiver no iFrame do AI Studio, permite navegação direta no ambiente de desenvolvimento
@@ -87,6 +96,8 @@ function MainApp() {
   const [isFeriadoVesperaOpen, setIsFeriadoVesperaOpen] = useState(false);
   const [feriadoVesperaAtual, setFeriadoVesperaAtual] = useState<FeriadoConfig | null>(null);
   const [feriadoVesperaDataAmanha, setFeriadoVesperaDataAmanha] = useState<string>('');
+  const [isPdfIntroOpen, setIsPdfIntroOpen] = useState(false);
+  const [introChecadaNaSessao, setIntroChecadaNaSessao] = useState(false);
 
   // Sincronização em Nuvem em Tempo Real (Firebase Firestore)
   React.useEffect(() => {
@@ -151,9 +162,62 @@ function MainApp() {
     CloudSyncService.reconciliarAoRetomarSessao(true).catch(() => {});
   }, [isSessionUnlocked, activeUsuario?.id]);
 
+  // Estreia cinematográfica do Escaneador de PDF — 1 vez por usuário (com replay único solicitado para apresentação)
+  React.useEffect(() => {
+    if (!isSessionUnlocked || !activeUsuario?.id) {
+      setIsPdfIntroOpen(false);
+      setIntroChecadaNaSessao(false);
+      return;
+    }
+
+    const replayUmaVezPendente = deveExibirReplayApresentacaoUmaVez();
+
+    if (!replayUmaVezPendente && usuarioJaViuIntroPdfScanner(activeUsuario.id)) {
+      setIsPdfIntroOpen(false);
+      setIntroChecadaNaSessao(true);
+      return;
+    }
+
+    let cancelado = false;
+    const avaliarExibicaoIntro = () => {
+      if (cancelado) return;
+      if (deveExibirReplayApresentacaoUmaVez() || !usuarioJaViuIntroPdfScanner(activeUsuario.id)) {
+        setIsPdfIntroOpen(true);
+      } else {
+        setIsPdfIntroOpen(false);
+      }
+      setIntroChecadaNaSessao(true);
+    };
+
+    const onConfigSync = () => {
+      if (deveExibirReplayApresentacaoUmaVez()) return;
+      if (usuarioJaViuIntroPdfScanner(activeUsuario.id)) {
+        setIsPdfIntroOpen(false);
+        setIntroChecadaNaSessao(true);
+      }
+    };
+
+    const timer = window.setTimeout(avaliarExibicaoIntro, replayUmaVezPendente ? 300 : 650);
+    window.addEventListener('app_release_server_checked', avaliarExibicaoIntro, { once: true });
+    window.addEventListener('configuracoes_updated', onConfigSync);
+
+    return () => {
+      cancelado = true;
+      window.clearTimeout(timer);
+      window.removeEventListener('app_release_server_checked', avaliarExibicaoIntro);
+      window.removeEventListener('configuracoes_updated', onConfigSync);
+    };
+  }, [isSessionUnlocked, activeUsuario?.id]);
+
+  const introBloqueandoModaisSecundarios =
+    isPdfIntroOpen ||
+    (isSessionUnlocked &&
+      (deveExibirReplayApresentacaoUmaVez() ||
+        (!introChecadaNaSessao && !usuarioJaViuIntroPdfScanner(activeUsuario?.id))));
+
   // Lembrete Diário de Backup do Site — Exclusivo para Administradores (ADMs)
   React.useEffect(() => {
-    if (!isSessionUnlocked) return;
+    if (!isSessionUnlocked || introBloqueandoModaisSecundarios) return;
     if (activeUsuario?.papel !== 'ADMINISTRADOR') return;
 
     // Data no formato brasileiro "dd/mm/aaaa"
@@ -181,11 +245,11 @@ function MainApp() {
     } catch {
       // Ignora erro de storage
     }
-  }, [isSessionUnlocked, activeUsuario?.id, activeUsuario?.papel]);
+  }, [isSessionUnlocked, introBloqueandoModaisSecundarios, activeUsuario?.id, activeUsuario?.papel]);
 
   // Notificação de Véspera de Feriado no Login / Desbloqueio da Sessão
   React.useEffect(() => {
-    if (!isSessionUnlocked) return;
+    if (!isSessionUnlocked || introBloqueandoModaisSecundarios) return;
 
     // Verificar se amanhã é feriado que cai em dia útil (segunda a sexta)
     const checagem = HolidayService.verificarVesperaFeriadoUtil();
@@ -194,7 +258,7 @@ function MainApp() {
       setFeriadoVesperaDataAmanha(checagem.dataAmanhaIso);
       setIsFeriadoVesperaOpen(true);
     }
-  }, [isSessionUnlocked, activeUsuario?.id]);
+  }, [isSessionUnlocked, introBloqueandoModaisSecundarios, activeUsuario?.id]);
 
   const [autorizacoesApp, setAutorizacoesApp] = useState<AutorizacaoV2[]>(() => carregarAutorizacoesIniciais());
 
@@ -210,12 +274,24 @@ function MainApp() {
     guiasAguardando: guiasAguardandoCount,
   };
 
+  const [isTabEntering, setIsTabEntering] = useState(false);
+
   const handleNavigate = (tab: NavItemKey) => {
+    if (tab !== activeTab && !isPerformanceMode) {
+      setIsTabEntering(true);
+    }
     setActiveTab(tab);
   };
 
+  React.useEffect(() => {
+    if (!isTabEntering) return;
+    const timer = window.setTimeout(() => setIsTabEntering(false), 320);
+    return () => window.clearTimeout(timer);
+  }, [isTabEntering, activeTab]);
+
   return (
-    <>
+    <MotionConfig reducedMotion={isPerformanceMode ? 'always' : 'user'}>
+      <>
       {!isSessionUnlocked && (
         <LoginLockScreen
           usuarios={allUsers}
@@ -249,7 +325,12 @@ function MainApp() {
           }}
         />
 
-        <main className="flex-1 p-3 sm:p-5 lg:p-6 w-full max-w-[1920px] mx-auto transition-all">
+        <main className="flex-1 p-3 sm:p-5 lg:p-6 w-full max-w-[1920px] mx-auto">
+          <div
+            key={activeTab}
+            className={!isPerformanceMode && isTabEntering ? 'mefisa-tab-enter' : undefined}
+            onAnimationEnd={() => setIsTabEntering(false)}
+          >
           {activeTab === 'central_dados' && (
             <SpreadsheetCentralView
               onOpenAudit={() => setIsAuditOpen(true)}
@@ -262,7 +343,7 @@ function MainApp() {
           {activeTab === 'dashboard' && (
             <DashboardView
               activeUsuario={activeUsuario}
-              onNavigate={(tab) => setActiveTab(tab)}
+              onNavigate={handleNavigate}
               onOpenCalculator={() => setIsCalculatorOpen(true)}
               onOpenAudit={() => setIsAuditOpen(true)}
             />
@@ -272,7 +353,7 @@ function MainApp() {
             <PacientesView
               onOpenAudit={() => setIsAuditOpen(true)}
               onOpenCalculator={() => setIsCalculatorOpen(true)}
-              onNavigate={(tab) => setActiveTab(tab)}
+              onNavigate={handleNavigate}
               usuarioAtual={activeUsuario}
             />
           )}
@@ -300,7 +381,7 @@ function MainApp() {
 
           {activeTab === 'pendencias' && (
             <PendenciasView
-              onNavigate={(tab) => setActiveTab(tab)}
+              onNavigate={handleNavigate}
               onOpenCalculator={() => setIsCalculatorOpen(true)}
             />
           )}
@@ -356,6 +437,7 @@ function MainApp() {
               </div>
             </div>
           )}
+          </div>
         </main>
       </div>
 
@@ -442,9 +524,28 @@ function MainApp() {
         onOpenBackupModal={() => setIsBackupOpen(true)}
         usuarioNome={activeUsuario?.nome}
       />
+
+      <PdfScannerCinematicIntroModal
+        isOpen={isPdfIntroOpen}
+        usuarioNome={activeUsuario?.nome}
+        onSkipOrFinish={() => {
+          consumirReplayApresentacaoUmaVez();
+          marcarIntroPdfScannerComoVisto(activeUsuario?.id);
+          setIsPdfIntroOpen(false);
+          setIntroChecadaNaSessao(true);
+        }}
+        onGoToAutorizacoes={() => {
+          consumirReplayApresentacaoUmaVez();
+          marcarIntroPdfScannerComoVisto(activeUsuario?.id);
+          setIsPdfIntroOpen(false);
+          setIntroChecadaNaSessao(true);
+          handleNavigate('autorizacoes');
+        }}
+      />
     </div>
     <AppUpdatePrompt />
     </>
+    </MotionConfig>
   );
 }
 

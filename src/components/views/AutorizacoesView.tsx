@@ -26,6 +26,10 @@ import {
   CreditCard,
   MessageSquare,
   Info,
+  Upload,
+  UserPlus,
+  Loader2,
+  RotateCcw,
 } from 'lucide-react';
 import { AutorizacaoV2, StatusAutorizacao, HistoricoStatusAutorizacao } from '../../types/autorizacao';
 import {
@@ -36,7 +40,7 @@ import {
   filtrarAutorizacoesLista,
   sincronizarTokenComGuias,
 } from '../../services/autorizacoesService';
-import { MOCK_PACIENTES, MOCK_PRESTADORES, MOCK_CONVENIOS, obterPrestadoresStorage } from '../../data/mockClinicData';
+import { MOCK_PACIENTES, MOCK_PRESTADORES, MOCK_CONVENIOS, obterPrestadoresStorage, salvarPrestadoresStorage } from '../../data/mockClinicData';
 import { DiaSemanaIndice, Prestador, StatusTokenPaciente, Usuario } from '../../types/clinic';
 import { formatarDataBr, calcularAlinhamentoProximaAutorizacao, sanitizarCbo, contarOcorrenciasDiasNoMes, contarOcorrenciasDiasRestantesNoMes, calcularDatasSessoesAlinhadas } from '../../services/businessRules';
 import { useTheme } from '../../context/ThemeContext';
@@ -47,6 +51,13 @@ import { identificarSessoesPorSemanaDoProcedimento, obterDiasDeAtendimentoDoProc
 import { matchDateFilter, matchTextFilter } from '../../utils/filterUtils';
 import { UserFiltersService } from '../../services/userFiltersService';
 import { obterBadgeColorProcedimento, CLASS_TABELA_LISTRADA_ROW } from '../../utils/procedureStyles';
+import {
+  escanearArquivoGuiaPdf,
+  detectarDivergenciasPrestadorPdf,
+  PrestadorSugeridoAtualizacao,
+  PrestadorSugeridoCadastro,
+  ResultadoConciliacaoGuiaPdf,
+} from '../../services/pdfGuiaScannerService';
 
 function parseDiaSemanaNomeParaIndice(diaNome?: string | number): DiaSemanaIndice {
   if (typeof diaNome === 'number') {
@@ -536,6 +547,23 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
   const [novoProximaAutorizacao, setNovoProximaAutorizacao] = useState('');
   const [foiEditadoProximaAut, setFoiEditadoProximaAut] = useState(false);
 
+  // Estados do Escaneador Automático de PDF da Guia
+  const [pdfEscaneando, setPdfEscaneando] = useState(false);
+  const [pdfErro, setPdfErro] = useState<string | null>(null);
+  const [pdfNomeArquivo, setPdfNomeArquivo] = useState<string | null>(null);
+  const [pdfResultadoScan, setPdfResultadoScan] = useState<ResultadoConciliacaoGuiaPdf | null>(null);
+  const [pdfArrastando, setPdfArrastando] = useState(false);
+  const [novoQuantidadePdf, setNovoQuantidadePdf] = useState<number | null>(null);
+  const [novaCarteirinhaAvulsa, setNovaCarteirinhaAvulsa] = useState('');
+  const [novaDataSolicitacaoPdf, setNovaDataSolicitacaoPdf] = useState('');
+  const [prestadorDraftPdf, setPrestadorDraftPdf] = useState<PrestadorSugeridoCadastro | null>(null);
+  const [prestadorCadastradoMsg, setPrestadorCadastradoMsg] = useState<string | null>(null);
+  const [prestadorAtualizacaoDraftPdf, setPrestadorAtualizacaoDraftPdf] = useState<PrestadorSugeridoAtualizacao | null>(null);
+  const [prestadorAtualizadoMsg, setPrestadorAtualizadoMsg] = useState<string | null>(null);
+  const pdfInputRef = React.useRef<HTMLInputElement | null>(null);
+  const tokenInputRef = React.useRef<HTMLInputElement | null>(null);
+  const preenchidoPorPdfRef = React.useRef<boolean>(false);
+
   const [proximaAutorizacaoRes, setProximaAutorizacaoRes] = useState('');
   const [foiEditadoProximaAutRes, setFoiEditadoProximaAutRes] = useState(false);
 
@@ -688,13 +716,16 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
   const semanasCalculadas = modoCiclo === 'MES_INTEIRO' ? dadosCalculadosMes.totalSemanas : dadosCalculadosRestante.totalSemanas;
   const sessoesExatasNoMesCompleto = dadosCalculadosMes.totalSessoes;
 
-  // Quantidade total de sessões calculada automaticamente para o mês completo (calendário real) ou restante
+  // Quantidade total de sessões (prioriza quantidade extraída do PDF quando presente)
   const novoQuantidade = useMemo(() => {
+    if (novoQuantidadePdf !== null && novoQuantidadePdf > 0) {
+      return novoQuantidadePdf;
+    }
     if (modoCiclo === 'MES_INTEIRO') {
       return dadosCalculadosMes.totalSessoes;
     }
     return dadosCalculadosRestante.totalSessoes;
-  }, [modoCiclo, dadosCalculadosMes, dadosCalculadosRestante]);
+  }, [novoQuantidadePdf, modoCiclo, dadosCalculadosMes, dadosCalculadosRestante]);
 
   // Lista de Procedimentos registrados (excluindo Avaliações e Reavaliações)
   const listaProcedimentos = useMemo(() => {
@@ -706,6 +737,230 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
       return true;
     });
   }, [isNovoModalAberto]);
+
+  const limparEstadoScanPdf = () => {
+    preenchidoPorPdfRef.current = false;
+    setPdfErro(null);
+    setPdfNomeArquivo(null);
+    setPdfResultadoScan(null);
+    setNovoQuantidadePdf(null);
+    setNovaCarteirinhaAvulsa('');
+    setNovaDataSolicitacaoPdf('');
+    setPrestadorDraftPdf(null);
+    setPrestadorCadastradoMsg(null);
+    setPrestadorAtualizacaoDraftPdf(null);
+    setPrestadorAtualizadoMsg(null);
+    if (pdfInputRef.current) {
+      pdfInputRef.current.value = '';
+    }
+  };
+
+  const handleProcessarArquivoPdf = async (file: File) => {
+    if (!file) return;
+    const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    if (!isPdf) {
+      setPdfErro('Selecione um arquivo no formato PDF (.pdf).');
+      return;
+    }
+
+    setPdfEscaneando(true);
+    setPdfErro(null);
+    setPrestadorCadastradoMsg(null);
+    setPrestadorAtualizadoMsg(null);
+
+    try {
+      const resultado = await escanearArquivoGuiaPdf(file, {
+        pacientes: listaPacientes,
+        procedimentos: listaProcedimentos,
+        prestadores: prestadoresLista,
+        convenios: MOCK_CONVENIOS,
+      });
+
+      preenchidoPorPdfRef.current = true;
+      setPdfNomeArquivo(file.name);
+      setPdfResultadoScan(resultado);
+      setPrestadorDraftPdf(resultado.prestadorSugeridoCadastro);
+      setPrestadorAtualizacaoDraftPdf(resultado.prestadorSugeridoAtualizacao);
+      setFoiEditadoProximaAut(false);
+
+      // Status inicial sempre Concluído ao ler PDF
+      setNovoStatusCriacao('CONCLUIDO');
+
+      // Dados da guia autorizada
+      setNovoNumeroGuiaCriacao(resultado.extraido.numeroGuia || '');
+      if (resultado.extraido.dataAutorizacao) {
+        setNovaDataAutorizacaoCriacao(resultado.extraido.dataAutorizacao);
+      }
+      setNovaSenhaCriacao(resultado.extraido.senha || '');
+      if (resultado.extraido.dataValidadeSenha) {
+        setNovaValidadeSenhaCriacao(resultado.extraido.dataValidadeSenha);
+      }
+      setNovaDataSolicitacaoPdf(
+        resultado.extraido.dataSolicitacao || resultado.extraido.dataAutorizacao || ''
+      );
+
+      // Operadora
+      if (resultado.operadoraEncontrada) {
+        setNovoOperadora(resultado.operadoraEncontrada);
+      }
+
+      // Paciente e Carteirinha
+      setNovaCarteirinhaAvulsa(resultado.extraido.carteirinha || '');
+      if (resultado.pacienteEncontrado) {
+        setNovoPacienteId(resultado.pacienteEncontrado.id);
+        setNovoPacienteNomePersonalizado('');
+        setTermoBuscaPaciente('');
+      } else {
+        const nomeExtraido = resultado.extraido.pacienteNome || '';
+        setNovoPacienteId(nomeExtraido ? `pac-avulso-${Date.now()}` : '');
+        setNovoPacienteNomePersonalizado(nomeExtraido);
+        setTermoBuscaPaciente(nomeExtraido);
+      }
+      setPacienteDropdownAberto(false);
+
+      // Procedimento e Frequência
+      let procNomeFinal = novoProcedimento;
+      if (resultado.procedimentoEncontrado) {
+        procNomeFinal = resultado.procedimentoEncontrado.descricao;
+        setNovoProcedimento(procNomeFinal);
+        setPesquisaProcedimento(procNomeFinal);
+        if (resultado.pacienteEncontrado) {
+          const sessoesPac = identificarSessoesPorSemanaDoProcedimento(
+            resultado.pacienteEncontrado,
+            procNomeFinal,
+            autorizacoes
+          );
+          setNovoSessoesPorSemana(sessoesPac);
+        } else if (resultado.procedimentoEncontrado.sessoesPorSemanaPadrao) {
+          setNovoSessoesPorSemana(resultado.procedimentoEncontrado.sessoesPorSemanaPadrao);
+        }
+      } else if (resultado.extraido.procedimentoDescricao || resultado.extraido.codigoProcedimento) {
+        procNomeFinal =
+          resultado.extraido.procedimentoDescricao || resultado.extraido.codigoProcedimento || '';
+        setNovoProcedimento(procNomeFinal);
+        setPesquisaProcedimento(procNomeFinal);
+      }
+      setProcedimentoDropdownAberto(false);
+
+      // Quantidade autorizada vinda do PDF
+      if (resultado.extraido.quantidadeAutorizada && resultado.extraido.quantidadeAutorizada > 0) {
+        setNovoQuantidadePdf(resultado.extraido.quantidadeAutorizada);
+      } else {
+        setNovoQuantidadePdf(null);
+      }
+
+      // Prestador (vinculado ou preparado para cadastro automático)
+      if (resultado.prestadorEncontrado) {
+        setNovoPrestador(resultado.prestadorEncontrado.nome);
+        setPesquisaPrestador(resultado.prestadorEncontrado.nome);
+      } else if (resultado.extraido.prestador?.nome) {
+        setNovoPrestador(resultado.extraido.prestador.nome);
+        setPesquisaPrestador(resultado.extraido.prestador.nome);
+      }
+      setPrestadorDropdownAberto(false);
+
+      // Limpa TOKEN e Observações para o usuário preencher apenas esses dois campos
+      setNovoToken('');
+      setNovoTokenStatusOpcao('V');
+      setNovoTokenJustificativa('');
+      setNovaObservacoes('');
+
+      setTimeout(() => {
+        tokenInputRef.current?.focus();
+      }, 150);
+    } catch (err: any) {
+      setPdfErro(err?.message || 'Não foi possível ler os dados deste arquivo PDF.');
+    } finally {
+      setPdfEscaneando(false);
+    }
+  };
+
+  const handleCadastrarPrestadorDoPdf = () => {
+    if (!prestadorDraftPdf || !prestadorDraftPdf.nome.trim()) return;
+
+    const novoPrestadorObj: Prestador = {
+      id: `pres-pdf-${Date.now()}`,
+      nome: prestadorDraftPdf.nome.trim(),
+      titulo:
+        prestadorDraftPdf.titulo.trim() ||
+        `${prestadorDraftPdf.orgaoClasse} ${prestadorDraftPdf.crmOuCrp}/${prestadorDraftPdf.uf}`.trim(),
+      cbo: sanitizarCbo(prestadorDraftPdf.cbo) || prestadorDraftPdf.cbo.trim(),
+      crmOuCrp: prestadorDraftPdf.crmOuCrp.trim(),
+      orgaoClasse: prestadorDraftPdf.orgaoClasse,
+      uf: (prestadorDraftPdf.uf || 'SP').toUpperCase().slice(0, 2),
+      especialidade: prestadorDraftPdf.especialidade.trim() || 'Médico Solicitante',
+      pastaAtribuida: prestadorDraftPdf.pastaAtribuida || 'Solicitante Externo (Guia PDF)',
+      ativo: true,
+      tipo: 'PRESTADOR',
+    };
+
+    const listaAtualizada = [...prestadoresLista, novoPrestadorObj];
+    salvarPrestadoresStorage(listaAtualizada);
+    setPrestadoresLista(listaAtualizada);
+    setNovoPrestador(novoPrestadorObj.nome);
+    setPesquisaPrestador(novoPrestadorObj.nome);
+    setPrestadorDraftPdf(null);
+    setPrestadorCadastradoMsg(
+      `Prestador ${novoPrestadorObj.nome} (${novoPrestadorObj.orgaoClasse} ${novoPrestadorObj.crmOuCrp}/${novoPrestadorObj.uf}) cadastrado e vinculado!`
+    );
+
+    if (pdfResultadoScan) {
+      setPdfResultadoScan({
+        ...pdfResultadoScan,
+        prestadorEncontrado: novoPrestadorObj,
+        prestadorSugeridoCadastro: null,
+        prestadorSugeridoAtualizacao: null,
+      });
+    }
+  };
+
+  const handleAtualizarPrestadorDoPdf = () => {
+    if (!prestadorAtualizacaoDraftPdf) return;
+
+    const cboLimpo =
+      sanitizarCbo(prestadorAtualizacaoDraftPdf.cbo) || prestadorAtualizacaoDraftPdf.cbo.trim();
+    const crmLimpo = prestadorAtualizacaoDraftPdf.crmOuCrp.trim();
+    const ufLimpa = (prestadorAtualizacaoDraftPdf.uf || 'SP').toUpperCase().slice(0, 2);
+    const orgaoNovo = prestadorAtualizacaoDraftPdf.orgaoClasse;
+
+    let prestadorAtualizado: Prestador | null = null;
+
+    const listaAtualizada = prestadoresLista.map((p) => {
+      if (p.id !== prestadorAtualizacaoDraftPdf.prestadorId) return p;
+
+      const tituloNovo = `${orgaoNovo} ${crmLimpo}${ufLimpa ? `/${ufLimpa}` : ''}`.trim();
+      prestadorAtualizado = {
+        ...p,
+        orgaoClasse: orgaoNovo,
+        crmOuCrp: crmLimpo || p.crmOuCrp,
+        uf: ufLimpa || p.uf,
+        cbo: cboLimpo || p.cbo,
+        titulo: tituloNovo || p.titulo,
+      };
+      return prestadorAtualizado;
+    });
+
+    if (!prestadorAtualizado) return;
+
+    salvarPrestadoresStorage(listaAtualizada);
+    setPrestadoresLista(listaAtualizada);
+    setNovoPrestador((prestadorAtualizado as Prestador).nome);
+    setPesquisaPrestador((prestadorAtualizado as Prestador).nome);
+    setPrestadorAtualizacaoDraftPdf(null);
+    setPrestadorAtualizadoMsg(
+      `Cadastro de ${(prestadorAtualizado as Prestador).nome} atualizado com ${orgaoNovo} ${crmLimpo}/${ufLimpa}${
+        cboLimpo ? ` · CBO ${cboLimpo}` : ''
+      }!`
+    );
+
+    if (pdfResultadoScan) {
+      setPdfResultadoScan({
+        ...pdfResultadoScan,
+        prestadorEncontrado: prestadorAtualizado,
+        prestadorSugeridoAtualizacao: null,
+      });
+    }
+  };
 
   // Recalcula a data da Próxima Autorização automaticamente no modal de criação quando os parâmetros mudam
   useEffect(() => {
@@ -980,11 +1235,24 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
     setNovoPrestador(pres.nome);
     setPesquisaPrestador(pres.nome);
     setPrestadorDropdownAberto(false);
+
+    if (pdfResultadoScan?.extraido.prestador) {
+      const sugestaoAtu = detectarDivergenciasPrestadorPdf(pres, pdfResultadoScan.extraido.prestador);
+      setPrestadorDraftPdf(null);
+      setPrestadorAtualizacaoDraftPdf(sugestaoAtu);
+      setPrestadorAtualizadoMsg(null);
+      setPdfResultadoScan({
+        ...pdfResultadoScan,
+        prestadorEncontrado: pres,
+        prestadorSugeridoCadastro: null,
+        prestadorSugeridoAtualizacao: sugestaoAtu,
+      });
+    }
   };
 
-  // Ao abrir o modal, se não houver paciente selecionado, seleciona o primeiro e preenche automaticamente
+  // Ao abrir o modal, se não houver paciente selecionado (e não veio de scan PDF), seleciona o primeiro e preenche automaticamente
   useEffect(() => {
-    if (isNovoModalAberto && listaPacientes.length > 0) {
+    if (isNovoModalAberto && listaPacientes.length > 0 && !preenchidoPorPdfRef.current) {
       let pacAtual = pacienteSelecionadoObj;
       if (!novoPacienteId || !listaPacientes.some(p => p.id === novoPacienteId)) {
         pacAtual = listaPacientes[0];
@@ -1206,15 +1474,20 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
     e.preventDefault();
     const pacienteObj = listaPacientes.find(p => p.id === novoPacienteId);
     const pacNome = pacienteObj ? pacienteObj.nome : (novoPacienteNomePersonalizado || termoBuscaPaciente.trim() || 'Paciente Principal');
-    const cart = pacienteObj ? (pacienteObj.carteirinhaAtual || pacienteObj.carteirinha || '00000000') : '00000000';
+    const cart = pacienteObj
+      ? (pacienteObj.carteirinhaAtual || pacienteObj.carteirinha || novaCarteirinhaAvulsa || '00000000')
+      : (novaCarteirinhaAvulsa || '00000000');
     const pacId = pacienteObj ? pacienteObj.id : (novoPacienteId || `pac-avulso-${Date.now()}`);
 
     const prestadorObj = prestadoresLista.find(
       (p) => p.nome.toLowerCase() === novoPrestador.toLowerCase() || p.id === novoPrestador
     );
+    const prestadorPdfFallback = pdfResultadoScan?.extraido.prestador;
 
     const crmFormatado = prestadorObj
       ? `${prestadorObj.orgaoClasse} ${prestadorObj.crmOuCrp}`
+      : prestadorPdfFallback?.numeroConselho
+      ? `${prestadorPdfFallback.orgaoClasse || 'CRM'} ${prestadorPdfFallback.numeroConselho}`
       : '';
 
     const isConcluido = novoStatusCriacao === 'CONCLUIDO';
@@ -1223,7 +1496,7 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
     // Data de início da análise / solicitação ou autorização
     const dataSol = (novoStatusCriacao === 'EM_ANALISE' && novaDataEmAnaliseDesde)
       ? novaDataEmAnaliseDesde
-      : new Date().toISOString().split('T')[0];
+      : (novaDataSolicitacaoPdf || new Date().toISOString().split('T')[0]);
 
     const dataAutEfetiva = isConcluido
       ? (novaDataAutorizacaoCriacao || new Date().toISOString().split('T')[0])
@@ -1290,9 +1563,9 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
       operadora: novoOperadora,
       procedimento: novoProcedimento,
       prestador: prestadorObj?.nome || novoPrestador,
-      cbo: sanitizarCbo(prestadorObj?.cbo) || '251510',
+      cbo: sanitizarCbo(prestadorObj?.cbo || prestadorPdfFallback?.cbo) || '251510',
       crm: crmFormatado,
-      uf: prestadorObj?.uf || 'SP',
+      uf: prestadorObj?.uf || prestadorPdfFallback?.uf || 'SP',
       dataSolicitacao: dataSol,
       dataAutorizacao: dataAutEfetiva,
       senha: isConcluido ? (novaSenhaCriacao.trim() || `AUT-${Math.floor(100000 + Math.random() * 900000)}`) : undefined,
@@ -1352,6 +1625,7 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
     setNovaSenhaCriacao('');
     setNovaValidadeSenhaCriacao('');
     setNovoMotivoRecusaCriacao('');
+    limparEstadoScanPdf();
   };
 
   // Registrar Resultado
@@ -1604,8 +1878,23 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
           </button>
 
           <button
-            onClick={() => setIsNovoModalAberto(true)}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#002172] hover:bg-[#001752] text-white text-xs font-bold transition-colors shadow-xs"
+            onClick={() => {
+              limparEstadoScanPdf();
+              setIsNovoModalAberto(true);
+              setTimeout(() => pdfInputRef.current?.click(), 120);
+            }}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors shadow-xs whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Upload className="w-4 h-4" />
+            <span>Importar Guia (PDF)</span>
+          </button>
+
+          <button
+            onClick={() => {
+              limparEstadoScanPdf();
+              setIsNovoModalAberto(true);
+            }}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#002172] hover:bg-[#001752] text-white text-xs font-bold transition-colors shadow-xs whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="w-4 h-4 text-[#91CA0C]" />
             <span>+ Nova Autorização p/ Acompanhar</span>
@@ -1660,25 +1949,37 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
 
       {/* DASHBOARD RESUMO SUPERIOR */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-        <div className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-1">
+        <div
+          style={{ '--stagger-idx': 0 } as React.CSSProperties}
+          className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-1 mefisa-card-cute mefisa-frame-sheen"
+        >
           <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">🟢 Concluídas</span>
           <div className="text-2xl font-bold font-['Quicksand'] text-emerald-700 dark:text-emerald-400">{totalConcluido}</div>
           <p className="text-[10px] text-slate-500">Autorizadas com sucesso</p>
         </div>
 
-        <div className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-1">
+        <div
+          style={{ '--stagger-idx': 1 } as React.CSSProperties}
+          className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-1 mefisa-card-cute mefisa-frame-sheen"
+        >
           <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">🟡 Em Análise</span>
           <div className="text-2xl font-bold font-['Quicksand'] text-amber-600 dark:text-amber-400">{totalEmAnalise}</div>
           <p className="text-[10px] text-slate-500">Aguardando portal externo</p>
         </div>
 
-        <div className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-1">
+        <div
+          style={{ '--stagger-idx': 2 } as React.CSSProperties}
+          className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-1 mefisa-card-cute mefisa-frame-sheen"
+        >
           <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">🔴 Atrasadas (&gt; 7 dias)</span>
           <div className="text-2xl font-bold font-['Quicksand'] text-red-600 dark:text-red-400">{totalAtrasado}</div>
           <p className="text-[10px] text-slate-500">Exigem atenção da chefia</p>
         </div>
 
-        <div className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-1">
+        <div
+          style={{ '--stagger-idx': 3 } as React.CSSProperties}
+          className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-1 mefisa-card-cute mefisa-frame-sheen"
+        >
           <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">🔴 Recusadas</span>
           <div className="text-2xl font-bold font-['Quicksand'] text-slate-700 dark:text-slate-300">{totalRecusado}</div>
           <p className="text-[10px] text-slate-500">Com justificativa registrada</p>
@@ -2564,7 +2865,10 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
                 </div>
               </div>
               <button
-                onClick={() => setIsNovoModalAberto(false)}
+                onClick={() => {
+                  limparEstadoScanPdf();
+                  setIsNovoModalAberto(false);
+                }}
                 className="p-1.5 rounded-lg hover:bg-white/10 text-white/80 hover:text-white transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -2573,6 +2877,417 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
 
             {/* Form Body */}
             <form onSubmit={handleCriarAutorizacao} className="p-6 md:p-7 space-y-6 overflow-y-auto flex-1 text-xs">
+              {/* ESCANEADOR AUTOMÁTICO DE GUIA PDF */}
+              <div className="space-y-3">
+                <input
+                  ref={pdfInputRef}
+                  type="file"
+                  accept=".pdf,application/pdf"
+                  className="hidden"
+                  onChange={(e) => {
+                    const arquivo = e.target.files?.[0];
+                    if (arquivo) handleProcessarArquivoPdf(arquivo);
+                  }}
+                />
+
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setPdfArrastando(true);
+                  }}
+                  onDragLeave={() => setPdfArrastando(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setPdfArrastando(false);
+                    const arquivo = e.dataTransfer.files?.[0];
+                    if (arquivo) handleProcessarArquivoPdf(arquivo);
+                  }}
+                  onClick={() => !pdfEscaneando && pdfInputRef.current?.click()}
+                  className={`p-4 rounded-xl border border-dashed transition-colors cursor-pointer flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 ${
+                    pdfArrastando
+                      ? 'border-[#002172] bg-blue-50/70 dark:border-blue-400 dark:bg-blue-950/40'
+                      : 'border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 hover:border-[#002172] dark:hover:border-blue-500'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-[#002172] text-white flex items-center justify-center shrink-0">
+                      {pdfEscaneando ? (
+                        <Loader2 className="w-5 h-5 animate-spin text-[#91CA0C]" />
+                      ) : (
+                        <Upload className="w-5 h-5 text-[#91CA0C]" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900 dark:text-white text-xs truncate">
+                        {pdfEscaneando
+                          ? 'Lendo guia em PDF...'
+                          : pdfNomeArquivo
+                          ? `Guia importada: ${pdfNomeArquivo}`
+                          : 'Escanear Guia da Operadora (PDF)'}
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        {pdfResultadoScan
+                          ? `${pdfResultadoScan.extraido.camposIdentificados.length} campos preenchidos automaticamente · Informe apenas o TOKEN e as Observações abaixo.`
+                          : 'Arraste o arquivo PDF aqui ou clique para preencher Guia, Senha, Validade, Carteirinha, Procedimento e Prestador automaticamente.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div
+                    className="flex items-center gap-2 shrink-0"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {pdfNomeArquivo && (
+                      <button
+                        type="button"
+                        onClick={limparEstadoScanPdf}
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Limpar</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={pdfEscaneando}
+                      onClick={() => pdfInputRef.current?.click()}
+                      className="px-3.5 py-1.5 rounded-lg bg-[#002172] hover:bg-[#001752] disabled:opacity-50 text-white font-bold text-[11px] whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {pdfNomeArquivo ? 'Trocar PDF' : 'Selecionar PDF'}
+                    </button>
+                  </div>
+                </div>
+
+                {pdfErro && (
+                  <div className="p-3 rounded-xl border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/60 text-red-800 dark:text-red-200 flex items-center gap-2 text-xs font-medium">
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-red-600 dark:text-red-400" />
+                    <span>{pdfErro}</span>
+                  </div>
+                )}
+
+                {pdfResultadoScan && (
+                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 space-y-2.5 text-[11px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>Leitura concluída — Status definido como Concluído</span>
+                      </span>
+                      <span className="text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                        {pdfResultadoScan.extraido.numeroGuia ? `Guia ${pdfResultadoScan.extraido.numeroGuia}` : ''}
+                        {pdfResultadoScan.extraido.senha ? ` · Senha ${pdfResultadoScan.extraido.senha}` : ''}
+                        {pdfResultadoScan.extraido.quantidadeAutorizada ? ` · ${pdfResultadoScan.extraido.quantidadeAutorizada} sessões` : ''}
+                      </span>
+                    </div>
+
+                    {pdfResultadoScan.extraido.somentePrimeiraFolhaAplicada && (
+                      <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-50/90 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800/80 text-blue-900 dark:text-blue-200 text-[11px] font-medium">
+                        <AlertCircle className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                        <span>
+                          {pdfResultadoScan.extraido.folhasGuiaDetectadas || 2} folhas de guia identificadas no arquivo PDF — apenas a 1ª folha foi escaneada.
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-600 dark:text-slate-300">
+                      <span className="flex items-center gap-1">
+                        {pdfResultadoScan.pacienteEncontrado ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        ) : (
+                          <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        )}
+                        <span>
+                          Paciente:{' '}
+                          <strong className="text-slate-900 dark:text-white">
+                            {pdfResultadoScan.pacienteEncontrado
+                              ? `${pdfResultadoScan.pacienteEncontrado.nome} (Vinculado)`
+                              : `${pdfResultadoScan.extraido.pacienteNome || 'Não identificado'} (Avulso)`}
+                          </strong>
+                        </span>
+                      </span>
+
+                      <span className="text-slate-300 dark:text-slate-700">·</span>
+
+                      <span className="flex items-center gap-1">
+                        {pdfResultadoScan.procedimentoEncontrado ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        ) : (
+                          <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        )}
+                        <span>
+                          Procedimento:{' '}
+                          <strong className="text-slate-900 dark:text-white">
+                            {pdfResultadoScan.procedimentoEncontrado
+                              ? `${pdfResultadoScan.procedimentoEncontrado.codigo} - ${pdfResultadoScan.procedimentoEncontrado.descricao}`
+                              : pdfResultadoScan.extraido.codigoProcedimento || 'Conferir'}
+                          </strong>
+                        </span>
+                      </span>
+
+                      <span className="text-slate-300 dark:text-slate-700">·</span>
+
+                      <span className="flex items-center gap-1">
+                        {pdfResultadoScan.prestadorEncontrado && !prestadorAtualizacaoDraftPdf ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        ) : (
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        )}
+                        <span>
+                          Prestador:{' '}
+                          <strong className="text-slate-900 dark:text-white">
+                            {pdfResultadoScan.prestadorEncontrado
+                              ? prestadorAtualizacaoDraftPdf
+                                ? `${pdfResultadoScan.prestadorEncontrado.nome} (Registrado · Dados novos no PDF)`
+                                : `${pdfResultadoScan.prestadorEncontrado.nome} (Registrado)`
+                              : pdfResultadoScan.extraido.prestador?.nome
+                              ? `${pdfResultadoScan.extraido.prestador.nome} (Não registrado)`
+                              : 'Não identificado'}
+                          </strong>
+                        </span>
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {prestadorCadastradoMsg && (
+                  <div className="p-3 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 flex items-center gap-2 text-xs font-semibold">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>{prestadorCadastradoMsg}</span>
+                  </div>
+                )}
+
+                {prestadorAtualizadoMsg && (
+                  <div className="p-3 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 flex items-center gap-2 text-xs font-semibold">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>{prestadorAtualizadoMsg}</span>
+                  </div>
+                )}
+
+                {/* CARD DE ATUALIZAÇÃO AUTOMÁTICA QUANDO CRM/CBO/UF DO PRESTADOR VINCULADO DIVERGIREM */}
+                {prestadorAtualizacaoDraftPdf && (
+                  <div className="p-4 rounded-xl border border-blue-300 dark:border-blue-700 bg-blue-50/70 dark:bg-blue-950/30 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="flex items-start gap-2">
+                        <Edit3 className="w-4 h-4 text-[#002172] dark:text-blue-400 shrink-0 mt-0.5" />
+                        <div>
+                          <div className="font-bold text-slate-900 dark:text-white text-xs">
+                            Informações novas ou divergentes para {prestadorAtualizacaoDraftPdf.prestadorNome}
+                          </div>
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                            O PDF trouxe dados diferentes ou ausentes no cadastro atual. Confirme para repassar ao prestador vinculado.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setPrestadorAtualizacaoDraftPdf(null)}
+                          className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold text-xs whitespace-nowrap cursor-pointer"
+                        >
+                          Manter atual
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleAtualizarPrestadorDoPdf}
+                          className="px-3.5 py-2 rounded-xl bg-[#002172] hover:bg-[#001752] text-white font-bold text-xs flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-2xs"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5 text-[#91CA0C]" />
+                          <span>Atualizar Dados do Prestador</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      {prestadorAtualizacaoDraftPdf.divergencias.map((div) => (
+                        <div
+                          key={div.campo}
+                          className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 text-[11px] flex items-center gap-1.5"
+                        >
+                          <span className="font-bold text-slate-700 dark:text-slate-300">{div.label}:</span>
+                          <span className="text-slate-400 line-through font-mono">
+                            {div.valorAtual || 'Sem registro'}
+                          </span>
+                          <span className="text-slate-400">→</span>
+                          <span className="font-bold font-mono text-[#002172] dark:text-blue-300">
+                            {div.valorPdf}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">
+                          Conselho
+                        </label>
+                        <select
+                          value={prestadorAtualizacaoDraftPdf.orgaoClasse}
+                          onChange={(e) =>
+                            setPrestadorAtualizacaoDraftPdf({
+                              ...prestadorAtualizacaoDraftPdf,
+                              orgaoClasse: e.target.value as Prestador['orgaoClasse'],
+                            })
+                          }
+                          className="w-full px-2 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white font-medium"
+                        >
+                          <option value="CRM">CRM</option>
+                          <option value="CRP">CRP</option>
+                          <option value="CRFa">CRFa</option>
+                          <option value="CREFITO">CREFITO</option>
+                          <option value="Outro">Outro</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">
+                          Nº Conselho (CRM/CRP)
+                        </label>
+                        <input
+                          type="text"
+                          value={prestadorAtualizacaoDraftPdf.crmOuCrp}
+                          onChange={(e) =>
+                            setPrestadorAtualizacaoDraftPdf({
+                              ...prestadorAtualizacaoDraftPdf,
+                              crmOuCrp: e.target.value,
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg font-mono text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">
+                          UF
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={2}
+                          value={prestadorAtualizacaoDraftPdf.uf}
+                          onChange={(e) =>
+                            setPrestadorAtualizacaoDraftPdf({
+                              ...prestadorAtualizacaoDraftPdf,
+                              uf: e.target.value.toUpperCase(),
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg font-mono uppercase text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">
+                          Código CBO
+                        </label>
+                        <input
+                          type="text"
+                          value={prestadorAtualizacaoDraftPdf.cbo}
+                          onChange={(e) =>
+                            setPrestadorAtualizacaoDraftPdf({
+                              ...prestadorAtualizacaoDraftPdf,
+                              cbo: e.target.value,
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg font-mono text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* CARD DE CADASTRO AUTOMÁTICO DO PRESTADOR NÃO REGISTRADO */}
+                {prestadorDraftPdf && (
+                  <div className="p-4 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="flex items-start gap-2">
+                        <UserPlus className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                        <div>
+                          <div className="font-bold text-slate-900 dark:text-white text-xs">
+                            Prestador da guia não encontrado no sistema
+                          </div>
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                            Confira os dados lidos do PDF e adicione automaticamente antes de concluir a autorização.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleCadastrarPrestadorDoPdf}
+                        className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-2xs"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>Cadastrar Prestador Automaticamente</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-6 gap-2.5">
+                      <div className="sm:col-span-2">
+                        <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">
+                          Nome do Prestador
+                        </label>
+                        <input
+                          type="text"
+                          value={prestadorDraftPdf.nome}
+                          onChange={(e) => setPrestadorDraftPdf({ ...prestadorDraftPdf, nome: e.target.value })}
+                          className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white font-medium"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">
+                          Conselho
+                        </label>
+                        <select
+                          value={prestadorDraftPdf.orgaoClasse}
+                          onChange={(e) =>
+                            setPrestadorDraftPdf({
+                              ...prestadorDraftPdf,
+                              orgaoClasse: e.target.value as Prestador['orgaoClasse'],
+                            })
+                          }
+                          className="w-full px-2 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white font-medium"
+                        >
+                          <option value="CRM">CRM</option>
+                          <option value="CRP">CRP</option>
+                          <option value="CRFa">CRFa</option>
+                          <option value="CREFITO">CREFITO</option>
+                          <option value="Outro">Outro</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">
+                          Nº Conselho
+                        </label>
+                        <input
+                          type="text"
+                          value={prestadorDraftPdf.crmOuCrp}
+                          onChange={(e) => setPrestadorDraftPdf({ ...prestadorDraftPdf, crmOuCrp: e.target.value })}
+                          className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg font-mono text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">
+                          UF
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={2}
+                          value={prestadorDraftPdf.uf}
+                          onChange={(e) =>
+                            setPrestadorDraftPdf({ ...prestadorDraftPdf, uf: e.target.value.toUpperCase() })
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg font-mono uppercase text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">
+                          Código CBO
+                        </label>
+                        <input
+                          type="text"
+                          value={prestadorDraftPdf.cbo}
+                          onChange={(e) => setPrestadorDraftPdf({ ...prestadorDraftPdf, cbo: e.target.value })}
+                          className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg font-mono text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* SEÇÃO 1: PACIENTE, CONVÊNIO E PRESTADOR */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between pb-1 border-b border-slate-200 dark:border-slate-800">
@@ -2721,8 +3436,10 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
                             {novoPacienteNomePersonalizado || pacienteSelecionadoObj?.nome}
                           </div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-300 flex items-center gap-2.5 truncate mt-0.5">
-                            {pacienteSelecionadoObj?.carteirinha ? (
-                              <span className="font-mono">Carteirinha: {pacienteSelecionadoObj.carteirinha}</span>
+                            {(pacienteSelecionadoObj?.carteirinha || novaCarteirinhaAvulsa) ? (
+                              <span className="font-mono">
+                                Carteirinha: {pacienteSelecionadoObj?.carteirinha || novaCarteirinhaAvulsa}
+                              </span>
                             ) : null}
                             {pacienteSelecionadoObj?.convenioPrincipalNome || pacienteSelecionadoObj?.convenioNome ? (
                               <span className="text-blue-700 dark:text-blue-300 font-semibold">
@@ -3049,7 +3766,10 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
                           min={1}
                           max={30}
                           value={novoSessoesPorSemana || ''}
-                          onChange={(e) => setNovoSessoesPorSemana(e.target.value === '' ? 1 : Math.max(1, parseInt(e.target.value, 10)))}
+                          onChange={(e) => {
+                            setNovoQuantidadePdf(null);
+                            setNovoSessoesPorSemana(e.target.value === '' ? 1 : Math.max(1, parseInt(e.target.value, 10)));
+                          }}
                           className="w-12 text-center font-mono font-black text-[#002172] dark:text-blue-400 text-sm bg-transparent border-0 focus:outline-none"
                         />
                         <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
@@ -3059,18 +3779,32 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
                     </div>
 
                     {/* Total Automático Metric Box */}
-                    <div className="md:col-span-2 flex items-center justify-between p-3 bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/80 rounded-xl shadow-2xs">
+                    <div className="md:col-span-2 flex items-center justify-between p-3 bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/80 rounded-xl shadow-2xs gap-2">
                       <div>
                         <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-400 block">
-                          Total Automático Calculado
+                          {novoQuantidadePdf !== null ? 'Quantidade Extraída da Guia (PDF)' : 'Total Automático Calculado'}
                         </span>
                         <span className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">
-                          Baseado no calendário e dias de atendimento
+                          {novoQuantidadePdf !== null
+                            ? 'Valor lido diretamente da autorização em PDF'
+                            : 'Baseado no calendário e dias de atendimento'}
                         </span>
                       </div>
-                      <span className="text-base font-mono font-black text-emerald-900 dark:text-emerald-300">
-                        {novoQuantidade} {novoQuantidade === 1 ? 'sessão' : 'sessões'}
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-base font-mono font-black text-emerald-900 dark:text-emerald-300 tabular-nums">
+                          {novoQuantidade} {novoQuantidade === 1 ? 'sessão' : 'sessões'}
+                        </span>
+                        {novoQuantidadePdf !== null && (
+                          <button
+                            type="button"
+                            onClick={() => setNovoQuantidadePdf(null)}
+                            className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-[10px] font-bold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 cursor-pointer"
+                            title="Voltar ao cálculo automático pelo calendário do mês"
+                          >
+                            Recalcular
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
 
@@ -3250,6 +3984,7 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
                         🔑 Código do TOKEN
                       </label>
                       <input
+                        ref={tokenInputRef}
                         type="text"
                         placeholder="Ex: TKN-9821-X"
                         value={novoToken}
@@ -3398,7 +4133,10 @@ export const AutorizacoesView: React.FC<AutorizacoesViewProps> = ({
               <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-3 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setIsNovoModalAberto(false)}
+                  onClick={() => {
+                    limparEstadoScanPdf();
+                    setIsNovoModalAberto(false);
+                  }}
                   className="px-4 py-2 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
                 >
                   Cancelar

@@ -20,6 +20,42 @@ export const THEME_PRESETS: ThemePreset[] = [
   },
 ];
 
+export const PERFORMANCE_MODE_STORAGE_KEY = 'mefisa_performance_mode';
+
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+export function lerPreferenciaModoPerformance(
+  storage?: StorageLike | null,
+  prefersReducedMotion = false
+): boolean {
+  try {
+    const salvo = storage?.getItem(PERFORMANCE_MODE_STORAGE_KEY);
+    if (salvo === 'true') return true;
+    if (salvo === 'false') return false;
+    if (salvo) {
+      const parsed = JSON.parse(salvo);
+      if (typeof parsed === 'boolean') return parsed;
+    }
+  } catch {
+    // Fallback para preferência do sistema
+  }
+  return Boolean(prefersReducedMotion);
+}
+
+export function salvarPreferenciaModoPerformance(
+  ativo: boolean,
+  storage?: StorageLike | null
+): void {
+  try {
+    storage?.setItem(PERFORMANCE_MODE_STORAGE_KEY, JSON.stringify(Boolean(ativo)));
+  } catch {
+    // Ignora falha de armazenamento em modo privado
+  }
+}
+
 interface ThemeContextType {
   activePreset: ThemePreset;
   // Modo Escuro
@@ -36,6 +72,10 @@ interface ThemeContextType {
   // Acessibilidade: Alto Contraste
   isHighContrast: boolean;
   toggleHighContrast: () => void;
+  // Acessibilidade: Modo Performance (desativa animações e brilhos)
+  isPerformanceMode: boolean;
+  togglePerformanceMode: () => void;
+  setPerformanceMode: (enabled: boolean) => void;
   // Opção de Formato de Mês: Números vs Iniciais
   showMonthInitials: boolean;
   toggleMonthInitials: () => void;
@@ -103,6 +143,16 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   });
 
+  // Estado de Modo Performance (desabilita animações e brilhos)
+  const [isPerformanceMode, setIsPerformanceMode] = useState<boolean>(() => {
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const storage = typeof window !== 'undefined' ? window.localStorage : null;
+    return lerPreferenciaModoPerformance(storage, prefersReduced);
+  });
+
   // Sincroniza classes no elemento HTML / Raiz
   useEffect(() => {
     const root = document.documentElement;
@@ -162,12 +212,52 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     try {
       localStorage.setItem('mefisa_month_initials', JSON.stringify(showMonthInitials));
     } catch {}
-  }, [isDarkMode, isSuaveFont, fontScale, isHighContrast, showMonthInitials, activePreset]);
+
+    // Modo Performance (classe global que desarma animações, transições e brilhos)
+    if (isPerformanceMode) {
+      root.classList.add('performance-mode');
+    } else {
+      root.classList.remove('performance-mode');
+    }
+  }, [isDarkMode, isSuaveFont, fontScale, isHighContrast, showMonthInitials, isPerformanceMode, activePreset]);
+
+  // Acompanha alteração do sistema operacional apenas se o usuário nunca definiu manualmente
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = (e: MediaQueryListEvent) => {
+      try {
+        if (window.localStorage.getItem(PERFORMANCE_MODE_STORAGE_KEY) === null) {
+          setIsPerformanceMode(e.matches);
+        }
+      } catch {
+        // Ignora erro de storage
+      }
+    };
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
 
   const toggleDarkMode = () => setIsDarkMode((prev) => !prev);
   const toggleSuaveFont = () => setIsSuaveFont((prev) => !prev);
   const toggleHighContrast = () => setIsHighContrast((prev) => !prev);
   const toggleMonthInitials = () => setShowMonthInitials((prev) => !prev);
+  const setPerformanceMode = (enabled: boolean) => {
+    const next = Boolean(enabled);
+    setIsPerformanceMode(next);
+    if (typeof window !== 'undefined') {
+      salvarPreferenciaModoPerformance(next, window.localStorage);
+    }
+  };
+  const togglePerformanceMode = () => {
+    setIsPerformanceMode((prev) => {
+      const next = !prev;
+      if (typeof window !== 'undefined') {
+        salvarPreferenciaModoPerformance(next, window.localStorage);
+      }
+      return next;
+    });
+  };
 
   const increaseFontSize = () => {
     setFontScale((prev) => Math.min(prev + 10, 130)); // Máximo 130%
@@ -209,6 +299,9 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         resetFontSize,
         isHighContrast,
         toggleHighContrast,
+        isPerformanceMode,
+        togglePerformanceMode,
+        setPerformanceMode,
         showMonthInitials,
         toggleMonthInitials,
         formatarData,

@@ -202,6 +202,7 @@ import {
   mascararCarteirinha,
   isFormularioVencido,
   isAutorizacaoAtrasada,
+  obterInfoPrazoFormulario,
 } from '../../services/pacientesService';
 import { MOCK_CONVENIOS } from '../../data/mockClinicData';
 import { NovoPacienteModal } from '../pacientes/NovoPacienteModal';
@@ -818,7 +819,7 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
   };
 
   // Verificação de formulários vencidos (Alerta de Urgência)
-  const pacientesComFormularioVencido = pacientes.filter(isFormularioVencido);
+  const pacientesComFormularioVencido = pacientes.filter((p) => isFormularioVencido(p));
 
   const getStatusBadge = (status: StatusPaciente | string) => {
     switch (status) {
@@ -856,7 +857,7 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                 </span>
               </div>
               <p className="text-xs text-red-800 dark:text-red-200 font-medium mt-0.5">
-                Existe(m) paciente(s) nesta aba com formulário cadastral vencido (há mais de 180 dias).
+                Existe(m) paciente(s) nesta aba com formulário cadastral vencido conforme a validade configurada.
                 <strong> As barras dos pacientes com formulário vencido foram destacadas com um contorno vermelho na lista.</strong>
               </p>
             </div>
@@ -1328,6 +1329,7 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                     pac.proximaAutorizacaoData === 'AGUARDANDO_DOUTOR'
                   );
                   const ehAutorizacaoAtrasada = isAutorizacaoAtrasada(pac);
+                  const prazoFormInfo = obterInfoPrazoFormulario(pac.formulario?.prazoValidade);
 
                   return (
                     <tr
@@ -1335,7 +1337,7 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                       onClick={() => setPacienteSelecionado(pac)}
                       title={
                         ehFormVencido
-                          ? `🚨 ATENÇÃO: Formulário cadastral deste paciente está VENCIDO há mais de 180 dias!`
+                          ? `🚨 ATENÇÃO: Formulário cadastral deste paciente está VENCIDO (validade de ${prazoFormInfo.label})!`
                           : isAguardandoDr
                           ? `⚪ ALERTA: Doutora/Médico em falta no sistema (Aguardando Dr.º(ª))`
                           : ehAutorizacaoAtrasada
@@ -1379,7 +1381,10 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                               {pac.codigoProntuario}
                             </span>
                             {ehFormVencido && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black bg-red-600 text-white shadow-2xs uppercase tracking-tight animate-pulse" title="Formulário com mais de 180 dias">
+                              <span
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black bg-red-600 text-white shadow-2xs uppercase tracking-tight animate-pulse"
+                                title={`Formulário vencido (validade de ${prazoFormInfo.label})`}
+                              >
                                 <AlertTriangle className="w-3 h-3 text-white shrink-0" />
                                 Formulário Vencido
                               </span>

@@ -124,6 +124,7 @@ const CONFIG_STORAGE_MAP: Record<string, { storageKey: string; tipo: string }> =
   prestadores_deletados: { storageKey: 'clinica_mefisa_prestadores_deletados_v1', tipo: 'PRESTADORES_DELETADOS' },
   adm_notif_deleted_access: { storageKey: 'clinica_mefisa_adm_notif_deleted_access_v1', tipo: 'ADM_NOTIF_DELETED_ACCESS' },
   app_release_info: { storageKey: 'mefisa_app_release_info_v1', tipo: 'APP_RELEASE_INFO' },
+  intro_pdf_scanner_v1: { storageKey: 'mefisa_intro_pdf_scanner_v1_seen_by_user', tipo: 'INTRO_PDF_SCANNER_V1' },
 };
 
 /**
@@ -1437,8 +1438,31 @@ export class CloudSyncManager {
       if (pendingUpserts.has(cfgId)) return;
 
       try {
-        JSON.parse(data.dadosJson);
+        const parsedRemoto = JSON.parse(data.dadosJson);
         const atual = this.readStorage(meta.storageKey);
+
+        if (
+          cfgId === 'intro_pdf_scanner_v1' &&
+          parsedRemoto &&
+          typeof parsedRemoto === 'object' &&
+          !Array.isArray(parsedRemoto)
+        ) {
+          let localObj: Record<string, string> = {};
+          try {
+            const parsedLocal = atual ? JSON.parse(atual) : null;
+            if (parsedLocal && typeof parsedLocal === 'object' && !Array.isArray(parsedLocal)) {
+              localObj = parsedLocal;
+            }
+          } catch {}
+          const mergedObj = { ...parsedRemoto, ...localObj };
+          const mergedJson = JSON.stringify(mergedObj);
+          if (atual !== mergedJson) {
+            this.writeStorage(meta.storageKey, mergedJson);
+            mudouAlguma = true;
+          }
+          return;
+        }
+
         if (atual !== data.dadosJson) {
           this.writeStorage(meta.storageKey, data.dadosJson);
           mudouAlguma = true;

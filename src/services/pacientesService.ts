@@ -16,6 +16,7 @@ import {
   ResponsavelLegal,
   HistoricoCarteirinha,
   FormularioCadastroPaciente,
+  PrazoValidadeFormulario,
   ResultadoVerificacaoDuplicidadePaciente,
   FiltroPacientesUsuario,
   EventoAuditoria,
@@ -64,25 +65,46 @@ function normalizarTexto(texto: string): string {
     .trim();
 }
 
+export const PRAZOS_VALIDADE_FORMULARIO: Record<
+  PrazoValidadeFormulario,
+  { id: PrazoValidadeFormulario; label: string; labelCurto: string; dias: number }
+> = {
+  '3_MESES': { id: '3_MESES', label: '3 meses (90 dias)', labelCurto: '3 meses', dias: 90 },
+  '6_MESES': { id: '6_MESES', label: '6 meses (180 dias)', labelCurto: '6 meses', dias: 180 },
+  '1_ANO': { id: '1_ANO', label: '1 ano (365 dias)', labelCurto: '1 ano', dias: 365 },
+};
+
+export function obterInfoPrazoFormulario(prazo?: PrazoValidadeFormulario) {
+  return PRAZOS_VALIDADE_FORMULARIO[prazo || '6_MESES'] || PRAZOS_VALIDADE_FORMULARIO['6_MESES'];
+}
+
 /**
- * REGRA DO FORMULÁRIO (180 DIAS):
+ * REGRA DO FORMULÁRIO (VALIDADE CONFIGURÁVEL: 3 MESES, 6 MESES OU 1 ANO):
  * Calcula o vencimento a partir da data de emissão informada pelo usuário.
- * 6 meses = exatamente 180 dias corridos.
+ * Padrão histórico: 6 meses = 180 dias corridos.
  */
 export function calcularVencimentoFormulario(
   dataEmissaoIso: string,
-  dataReferenciaAtualIso: string = '2026-10-24'
+  dataReferenciaAtualIso?: string,
+  prazoValidade: PrazoValidadeFormulario = '6_MESES'
 ): {
   dataVencimento: string;
   diasRestantes: number;
   status: 'VALIDO' | 'ALERTA_PROXIMO_VENCIMENTO' | 'VENCIDO';
   alertaUrgenteEmpregados: boolean;
+  prazoValidade: PrazoValidadeFormulario;
+  prazoDias: number;
 } {
+  const prazoInfo = obterInfoPrazoFormulario(prazoValidade);
   const dEmissao = parseIsoDateLocal(dataEmissaoIso);
   const dVencimento = new Date(dEmissao);
-  dVencimento.setDate(dVencimento.getDate() + 180);
+  dVencimento.setDate(dVencimento.getDate() + prazoInfo.dias);
 
-  const dRef = parseIsoDateLocal(dataReferenciaAtualIso);
+  const refIso =
+    dataReferenciaAtualIso && dataReferenciaAtualIso.trim()
+      ? dataReferenciaAtualIso
+      : formatIsoDate(new Date());
+  const dRef = parseIsoDateLocal(refIso);
   const diferencaMs = dVencimento.getTime() - dRef.getTime();
   const diasRestantes = Math.round(diferencaMs / (1000 * 60 * 60 * 24));
 
@@ -105,6 +127,8 @@ export function calcularVencimentoFormulario(
     diasRestantes,
     status,
     alertaUrgenteEmpregados,
+    prazoValidade: prazoInfo.id,
+    prazoDias: prazoInfo.dias,
   };
 }
 
@@ -150,20 +174,23 @@ export function isAutorizacaoAtrasada(pac: Paciente, hojeIsoInput?: string): boo
 }
 
 /**
- * Verificação unificada de formulário vencido para um paciente
+ * Verificação unificada de formulário vencido para um paciente (cálculo dinâmico pela data atual)
  */
-export function isFormularioVencido(pac: Paciente): boolean {
-  if (!pac) return false;
-  if (pac.formulario) {
-    if (pac.formulario.statusVencimento === 'VENCIDO' || (pac.formulario as any).statusFormulario === 'VENCIDO') {
-      return true;
-    }
-    if (pac.formulario.dataEmissao) {
-      const v = calcularVencimentoFormulario(pac.formulario.dataEmissao);
-      return v.status === 'VENCIDO';
-    }
+export function isFormularioVencido(pac: Paciente, dataReferenciaIso?: string): boolean {
+  if (!pac || !pac.formulario) return false;
+  if (pac.formulario.dataEmissao) {
+    const v = calcularVencimentoFormulario(
+      pac.formulario.dataEmissao,
+      dataReferenciaIso,
+      pac.formulario.prazoValidade || '6_MESES'
+    );
+    return v.status === 'VENCIDO';
   }
-  return false;
+  if (pac.formulario.dataVencimento) {
+    const hojeIso = dataReferenciaIso || formatIsoDate(new Date());
+    return pac.formulario.dataVencimento < hojeIso;
+  }
+  return pac.formulario.statusVencimento === 'VENCIDO' || (pac.formulario as any).statusFormulario === 'VENCIDO';
 }
 
 /**
@@ -1298,7 +1325,7 @@ export class PacientesService {
   }
 
   /**
-   * Vincula ou atualiza o formulário do paciente (.pdf ou .jpeg com 180 dias de validade)
+   * Vincula ou atualiza o formulário do paciente (.pdf ou .jpeg com validade configurável: 3 meses, 6 meses ou 1 ano)
    */
   static vincularFormulario(
     pacienteId: string,
@@ -1307,6 +1334,7 @@ export class PacientesService {
       tipoArquivo: 'pdf' | 'jpeg';
       tamanhoKb: number;
       dataEmissao: string;
+      prazoValidade?: PrazoValidadeFormulario;
     },
     usuario: { nome: string; papel: PapelUsuario }
   ): { paciente: Paciente; eventoAuditoria: EventoAuditoria } {
@@ -1318,7 +1346,9 @@ export class PacientesService {
 
     const pacienteAlvo = lista[indice];
     const nomeAlvoNormalizado = normalizarTexto(pacienteAlvo.nome);
-    const calculoVenc = calcularVencimentoFormulario(formularioDados.dataEmissao);
+    const prazoSelecionado = formularioDados.prazoValidade || '6_MESES';
+    const prazoInfo = obterInfoPrazoFormulario(prazoSelecionado);
+    const calculoVenc = calcularVencimentoFormulario(formularioDados.dataEmissao, undefined, prazoSelecionado);
 
     const agora = new Date();
     const agoraFormatado = `${formatIsoDate(agora)} ${String(agora.getHours()).padStart(2, '0')}:${String(agora.getMinutes()).padStart(2, '0')}`;
@@ -1329,6 +1359,7 @@ export class PacientesService {
       tamanhoKb: formularioDados.tamanhoKb,
       dataEmissao: formularioDados.dataEmissao,
       dataVencimento: calculoVenc.dataVencimento,
+      prazoValidade: calculoVenc.prazoValidade,
       statusVencimento: calculoVenc.status,
       diasRestantes: calculoVenc.diasRestantes,
     };
@@ -1359,8 +1390,8 @@ export class PacientesService {
       descricaoRegistro: `Paciente ${pacienteAlvo.nome} (Sincronizado para todos com este nome)`,
       campoAlterado: 'formulario',
       valorAnterior: pacienteAlvo.formulario ? (pacienteAlvo.formulario.nomeArquivo || pacienteAlvo.formulario.dataEmissao) : 'Nenhum',
-      valorNovo: `${formularioDados.nomeArquivo} (Emissão: ${formularioDados.dataEmissao}, Vencimento 180d: ${calculoVenc.dataVencimento})`,
-      motivo: 'Registro de documento com validade de 6 meses (180 dias) propagado para homônimos',
+      valorNovo: `${formularioDados.nomeArquivo} (Emissão: ${formularioDados.dataEmissao}, Validade ${prazoInfo.label}: ${calculoVenc.dataVencimento})`,
+      motivo: `Registro de documento com validade de ${prazoInfo.label} propagado para homônimos`,
     };
 
     this.gravarEventoAuditoria(evento);
